@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -88,6 +89,17 @@ interface MessageDao {
 
     @Query("SELECT COUNT(*) FROM messages")
     suspend fun getTotalMessageCount(): Int
+
+    @Query("DELETE FROM messages WHERE chatId = :chatId AND id = :messageId")
+    suspend fun deleteMessage(chatId: Long, messageId: Long)
+
+    @Transaction
+    suspend fun replaceMessage(oldMessageId: Long, newMessage: MessageEntity) {
+        if (oldMessageId != newMessage.id) {
+            deleteMessage(newMessage.chatId, oldMessageId)
+        }
+        upsertMessage(newMessage)
+    }
 
     @Query("DELETE FROM messages WHERE chatId = :chatId")
     suspend fun deleteMessagesForChat(chatId: Long)

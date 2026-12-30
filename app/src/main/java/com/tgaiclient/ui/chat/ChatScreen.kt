@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
@@ -37,11 +41,14 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -51,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +81,7 @@ import com.tgaiclient.ui.theme.BgDark
 import com.tgaiclient.ui.theme.IncomingBubble
 import com.tgaiclient.ui.theme.OutgoingBubble
 import com.tgaiclient.ui.theme.StealthGreen
+import com.tgaiclient.ui.theme.SurfaceDark
 import com.tgaiclient.ui.theme.SurfaceVariantDark
 import com.tgaiclient.ui.theme.TextSecondary
 
@@ -90,6 +99,15 @@ fun ChatScreen(
     val syncProgress by viewModel.syncProgress.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val aiState by viewModel.aiState.collectAsState()
+    val draftText by viewModel.draftText.collectAsState()
+    val replyToMessage by viewModel.replyToMessage.collectAsState()
+    val isSendingMessage by viewModel.isSendingMessage.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.sendError.collect { err ->
+            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+        }
+    }
 
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var showSyncSheet by rememberSaveable { mutableStateOf(false) }
@@ -192,6 +210,16 @@ fun ChatScreen(
                         }
                     }
                 }
+            )
+        },
+        bottomBar = {
+            MessageComposerBar(
+                draftText = draftText,
+                replyToMessage = replyToMessage,
+                isSending = isSendingMessage,
+                onDraftChanged = { viewModel.updateDraftText(it) },
+                onCancelReply = { viewModel.setReplyToMessage(null) },
+                onSend = { viewModel.sendMessage() }
             )
         }
     ) { padding ->
@@ -308,6 +336,7 @@ fun ChatScreen(
                     items(messages, key = { it.id }) { msg ->
                         MessageBubble(
                             message = msg,
+                            onReply = { viewModel.setReplyToMessage(msg) },
                             onOpenMedia = { path ->
                                 val openIntent = ChatExporter.createOpenMediaIntent(context, path)
                                 if (openIntent != null) {
@@ -352,6 +381,7 @@ fun ChatScreen(
             attachableMediaCount = viewModel.countAttachableGeminiMedia(),
             aiState = aiState,
             onDismiss = { showAiSheet = false },
+            onUseAsDraft = { draft -> viewModel.applyAiDraft(draft) },
             onAnalyze = { provider, apiKey, model, baseUrl, limit, prompt, attachMedia ->
                 viewModel.runAiAnalysis(
                     provider = provider,
@@ -368,8 +398,123 @@ fun ChatScreen(
 }
 
 @Composable
+private fun MessageComposerBar(
+    draftText: String,
+    replyToMessage: MessageEntity?,
+    isSending: Boolean,
+    onDraftChanged: (String) -> Unit,
+    onCancelReply: () -> Unit,
+    onSend: () -> Unit
+) {
+    Surface(
+        color = SurfaceDark,
+        tonalElevation = 3.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (replyToMessage != null) {
+                Surface(
+                    color = SurfaceVariantDark,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Reply,
+                            contentDescription = null,
+                            tint = AccentBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            val sender = if (replyToMessage.isOutgoing) "Я" else replyToMessage.senderName
+                            Text(
+                                text = "Ответ для $sender",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AccentBlue,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val preview = replyToMessage.text.ifBlank {
+                                replyToMessage.mediaType?.let { "[media: $it]" } ?: "Сообщение #${replyToMessage.id}"
+                            }
+                            Text(
+                                text = preview,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onCancelReply,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Отменить ответ",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = draftText,
+                    onValueChange = onDraftChanged,
+                    placeholder = { Text("Написать сообщение...") },
+                    maxLines = 5,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                FilledIconButton(
+                    onClick = onSend,
+                    enabled = !isSending && draftText.isNotBlank(),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = AccentBlue,
+                        contentColor = BgDark
+                    ),
+                    modifier = Modifier
+                        .padding(bottom = 4.dp)
+                        .size(46.dp)
+                ) {
+                    if (isSending) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = BgDark
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Отправить"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     message: MessageEntity,
+    onReply: () -> Unit,
     onOpenMedia: (String) -> Unit
 ) {
     val alignment = if (message.isOutgoing) Alignment.End else Alignment.Start
@@ -404,6 +549,14 @@ private fun MessageBubble(
                         text = formattedDate,
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                        contentDescription = "Ответить",
+                        tint = TextSecondary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable(onClick = onReply)
                     )
                 }
 

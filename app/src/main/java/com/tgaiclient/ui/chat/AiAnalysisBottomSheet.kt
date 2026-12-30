@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Visibility
@@ -70,6 +71,7 @@ fun AiAnalysisBottomSheet(
     attachableMediaCount: Int,
     aiState: AiPanelState,
     onDismiss: () -> Unit,
+    onUseAsDraft: (String) -> Unit,
     onAnalyze: (
         provider: AiProvider,
         apiKey: String,
@@ -345,24 +347,39 @@ fun AiAnalysisBottomSheet(
                                     "Ответ AI"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
-                                color = AccentPurple
+                                color = AccentPurple,
+                                modifier = Modifier.weight(1f)
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(
-                                        ClipData.newPlainText("AI Analysis", aiState.responseText)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onUseAsDraft(aiState.responseText)
+                                        onDismiss()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Toast.makeText(context, "Ответ скопирован", Toast.LENGTH_SHORT).show()
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("В ответ")
                                 }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Скопировать")
+                                OutlinedButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        clipboard.setPrimaryClip(
+                                            ClipData.newPlainText("AI Analysis", aiState.responseText)
+                                        )
+                                        Toast.makeText(context, "Ответ скопирован", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
 

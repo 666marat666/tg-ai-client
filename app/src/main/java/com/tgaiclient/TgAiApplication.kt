@@ -27,7 +27,8 @@ class TgAiApplication : Application() {
         tdLibManager = TdLibManager(
             context = this,
             securePrefs = securePrefs,
-            chatDao = database.chatDao()
+            chatDao = database.chatDao(),
+            messageDao = database.messageDao()
         )
         syncManager = ChatSyncManager(
             context = this,

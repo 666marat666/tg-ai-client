@@ -18,9 +18,12 @@ import com.tgaiclient.sync.ChatSyncForegroundService
 import com.tgaiclient.sync.SyncProgress
 import com.tgaiclient.sync.SyncRequest
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -43,6 +46,7 @@ class ChatViewModel(
     private val app = application as TgAiApplication
     private val chatDao = app.database.chatDao()
     private val messageDao = app.database.messageDao()
+    private val tdLib = app.tdLibManager
     private val syncManager = app.syncManager
     private val aiClient = app.aiClient
     val settings = app.securePrefs.settings
@@ -71,6 +75,62 @@ class ChatViewModel(
 
     private val _aiState = MutableStateFlow(AiPanelState())
     val aiState: StateFlow<AiPanelState> = _aiState.asStateFlow()
+
+    private val _draftText = MutableStateFlow("")
+    val draftText: StateFlow<String> = _draftText.asStateFlow()
+
+    private val _replyToMessage = MutableStateFlow<MessageEntity?>(null)
+    val replyToMessage: StateFlow<MessageEntity?> = _replyToMessage.asStateFlow()
+
+    private val _isSendingMessage = MutableStateFlow(false)
+    val isSendingMessage: StateFlow<Boolean> = _isSendingMessage.asStateFlow()
+
+    private val _sendError = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val sendError: SharedFlow<String> = _sendError.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            tdLib.sendFailures.collect { (failedChatId, errorMsg) ->
+                if (failedChatId == chatId) {
+                    _sendError.tryEmit("Ошибка доставки: $errorMsg")
+                }
+            }
+        }
+    }
+
+    fun updateDraftText(text: String) {
+        _draftText.value = text
+    }
+
+    fun setReplyToMessage(message: MessageEntity?) {
+        _replyToMessage.value = message
+    }
+
+    fun applyAiDraft(text: String) {
+        _draftText.value = text.trim()
+    }
+
+    fun sendMessage() {
+        val text = _draftText.value.trim()
+        if (text.isEmpty() || _isSendingMessage.value) return
+        val replyId = _replyToMessage.value?.id
+        viewModelScope.launch {
+            _isSendingMessage.value = true
+            try {
+                tdLib.sendTextMessage(
+                    chatId = chatId,
+                    text = text,
+                    replyToMessageId = replyId
+                )
+                _draftText.value = ""
+                _replyToMessage.value = null
+            } catch (e: Exception) {
+                _sendError.tryEmit(e.message ?: "Не удалось отправить сообщение")
+            } finally {
+                _isSendingMessage.value = false
+            }
+        }
+    }
 
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query

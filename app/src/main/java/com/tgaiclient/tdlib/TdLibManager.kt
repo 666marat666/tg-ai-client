@@ -5,6 +5,8 @@ import android.os.Build
 import com.tgaiclient.BuildConfig
 import com.tgaiclient.data.db.ChatDao
 import com.tgaiclient.data.db.ChatEntity
+import com.tgaiclient.data.db.MessageDao
+import com.tgaiclient.data.db.MessageEntity
 import com.tgaiclient.data.prefs.SecurePrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -48,7 +50,8 @@ sealed interface AuthUiState {
 class TdLibManager(
     private val context: Context,
     private val securePrefs: SecurePrefs,
-    private val chatDao: ChatDao
+    private val chatDao: ChatDao,
+    private val messageDao: MessageDao
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -75,6 +78,9 @@ class TdLibManager(
 
     private val _fileUpdates = MutableSharedFlow<TdApi.File>(extraBufferCapacity = 64)
     val fileUpdates: SharedFlow<TdApi.File> = _fileUpdates.asSharedFlow()
+
+    private val _sendFailures = MutableSharedFlow<Pair<Long, String>>(extraBufferCapacity = 16)
+    val sendFailures: SharedFlow<Pair<Long, String>> = _sendFailures.asSharedFlow()
 
     private val userNameCache = ConcurrentHashMap<Long, String>()
     private val chatTitleCache = ConcurrentHashMap<Long, String>()
@@ -129,6 +135,23 @@ class TdLibManager(
             is TdApi.UpdateNewChat -> {
                 val chat = obj.chat
                 chatTitleCache[chat.id] = chat.title
+            }
+            is TdApi.UpdateMessageSendSucceeded -> {
+                val msg = obj.message
+                val oldId = obj.oldMessageId
+                scope.launch {
+                    val entity = toMessageEntity(msg)
+                    messageDao.replaceMessage(oldId, entity)
+                }
+            }
+            is TdApi.UpdateMessageSendFailed -> {
+                val chatId = obj.message.chatId
+                val oldId = obj.oldMessageId
+                val reason = obj.error?.message ?: "Не удалось отправить сообщение"
+                scope.launch {
+                    messageDao.deleteMessage(chatId, oldId)
+                    _sendFailures.tryEmit(chatId to reason)
+                }
             }
         }
     }
@@ -412,6 +435,66 @@ class TdLibManager(
             )
         )
         return result.messages?.toList().orEmpty()
+    }
+
+    /**
+     * Sends a text message (optionally replying to a specific message ID) without calling OpenChat or ViewMessages.
+     */
+    suspend fun sendTextMessage(
+        chatId: Long,
+        text: String,
+        replyToMessageId: Long? = null
+    ): MessageEntity {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("Сообщение не может быть пустым")
+        }
+        val replyTo = replyToMessageId?.takeIf { it != 0L }?.let { targetId ->
+            TdApi.InputMessageReplyToMessage().apply {
+                messageId = targetId
+            }
+        }
+        val options = TdApi.MessageSendOptions().apply {
+            fromBackground = true
+        }
+        val content = TdApi.InputMessageText(
+            TdApi.FormattedText(trimmed, null),
+            null,
+            true
+        )
+        val sent = send(
+            TdApi.SendMessage(
+                chatId,
+                null,
+                replyTo,
+                options,
+                null,
+                content
+            )
+        )
+        val entity = toMessageEntity(sent)
+        messageDao.upsertMessage(entity)
+        return entity
+    }
+
+    private suspend fun toMessageEntity(msg: TdApi.Message): MessageEntity {
+        val (senderId, senderName) = resolveSenderName(
+            sender = msg.senderId,
+            isOutgoing = msg.isOutgoing
+        )
+        val extracted = MessageMapper.extractContent(msg.content)
+        return MessageEntity(
+            chatId = msg.chatId,
+            id = msg.id,
+            senderId = senderId,
+            senderName = senderName,
+            isOutgoing = msg.isOutgoing,
+            dateEpochSec = msg.date.toLong(),
+            text = extracted.text,
+            replyToMsgId = MessageMapper.extractReplyToMessageId(msg),
+            mediaType = extracted.mediaType,
+            mediaLocalPath = null
+        )
     }
 
     suspend fun resolveSenderName(sender: TdApi.MessageSender?, isOutgoing: Boolean): Pair<Long?, String> {

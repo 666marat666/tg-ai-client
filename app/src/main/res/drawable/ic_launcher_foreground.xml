@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Paper plane + AI sparkle emblem -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M29,53.5 L77,34.5 C79.2,33.6 81.4,35.6 80.7,37.9 L71.2,71.2 C70.5,73.5 67.6,74.4 65.7,73.0 L52.5,63.2 L45.8,69.6 C44.7,70.6 42.8,70.1 42.6,68.6 L41.2,58.8 L67.8,43.2 L38.5,56.5 L29.4,53.5 Z" />
+    <path
+        android:fillColor="#A78BFA"
+        android:pathData="M78,66 L80.5,71.5 L86,74 L80.5,76.5 L78,82 L75.5,76.5 L70,74 L75.5,71.5 Z" />
+</vector>

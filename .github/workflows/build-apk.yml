@@ -1,0 +1,96 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Prepare APK signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${GITHUB_WORKSPACE}/release.keystore"
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD:-tgaiclient}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${KEY_ALIAS:-tgaiclient}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${KEY_PASSWORD:-tgaiclient}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore "${GITHUB_WORKSPACE}/release.keystore" \
+              -storepass tgaiclient \
+              -alias tgaiclient \
+              -keypass tgaiclient \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=TG AI Client, OU=Mobile, O=Private, L=Local, S=Local, C=US"
+            echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=tgaiclient" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=tgaiclient" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=tgaiclient" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run unit tests and build APKs
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
+
+      - name: Prepare APK output files
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/tg-ai-client.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/tg-ai-client-debug.apk
+          ls -lh dist/
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tg-ai-client-apk
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "TG AI Client (Latest APK)"
+          body: |
+            Автоматическая сборка Android-клиента **TG AI Client** (commit `${{ github.sha }}`).
+
+            ### Установка на Android прямо из браузера:
+            1. Нажмите на **`tg-ai-client.apk`** ниже, чтобы скачать файл на телефон.
+            2. Откройте скачанный `.apk` и разрешите установку из браузера (если система запросит).
+            3. Введите свои `api_id` и `api_hash` с `my.telegram.org`.
+          files: |
+            dist/tg-ai-client.apk
+          make_latest: true
+          overwrite_files: true

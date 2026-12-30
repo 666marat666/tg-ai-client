@@ -1,0 +1,97 @@
+package com.tgaiclient.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ChatDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChat(chat: ChatEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChats(chats: List<ChatEntity>)
+
+    @Query("SELECT * FROM chats WHERE id = :chatId LIMIT 1")
+    suspend fun getChat(chatId: Long): ChatEntity?
+
+    @Query("SELECT * FROM chats WHERE id = :chatId LIMIT 1")
+    fun observeChat(chatId: Long): Flow<ChatEntity?>
+
+    @Query(
+        """
+        SELECT c.id, c.title, c.username, c.chatType, c.lastSyncedAt,
+               COALESCE(m.cnt, 0) AS indexedCount
+        FROM chats c
+        LEFT JOIN (
+            SELECT chatId, COUNT(*) AS cnt FROM messages GROUP BY chatId
+        ) m ON c.id = m.chatId
+        ORDER BY COALESCE(c.lastSyncedAt, 0) DESC, c.title COLLATE NOCASE ASC
+        """
+    )
+    fun observeChatsWithCounts(): Flow<List<ChatWithCount>>
+
+    @Query("UPDATE chats SET lastSyncedAt = :timestampMs WHERE id = :chatId")
+    suspend fun updateLastSyncedAt(chatId: Long, timestampMs: Long)
+
+    @Query("DELETE FROM chats")
+    suspend fun deleteAllChats()
+}
+
+@Dao
+interface MessageDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessage(message: MessageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMessages(messages: List<MessageEntity>)
+
+    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY dateEpochSec DESC, id DESC")
+    fun observeMessages(chatId: Long): Flow<List<MessageEntity>>
+
+    @Query(
+        """
+        SELECT messages.* FROM messages
+        JOIN messages_fts ON messages.rowid = messages_fts.rowid
+        WHERE messages.chatId = :chatId AND messages_fts MATCH :ftsQuery
+        ORDER BY messages.dateEpochSec DESC, messages.id DESC
+        """
+    )
+    fun searchMessagesFts(chatId: Long, ftsQuery: String): Flow<List<MessageEntity>>
+
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE chatId = :chatId
+        ORDER BY dateEpochSec DESC, id DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getLatestMessages(chatId: Long, limit: Int): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY dateEpochSec ASC, id ASC")
+    suspend fun getAllMessagesAsc(chatId: Long): List<MessageEntity>
+
+    @Query("SELECT MAX(id) FROM messages WHERE chatId = :chatId")
+    suspend fun getMaxMessageId(chatId: Long): Long?
+
+    @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chatId")
+    fun observeMessageCount(chatId: Long): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chatId")
+    suspend fun getMessageCount(chatId: Long): Int
+
+    @Query("SELECT chatId, COUNT(*) AS count FROM messages GROUP BY chatId")
+    fun observeAllMessageCounts(): Flow<List<ChatMessageCount>>
+
+    @Query("SELECT COUNT(*) FROM messages")
+    suspend fun getTotalMessageCount(): Int
+
+    @Query("DELETE FROM messages WHERE chatId = :chatId")
+    suspend fun deleteMessagesForChat(chatId: Long)
+
+    @Query("DELETE FROM messages")
+    suspend fun deleteAllMessages()
+}

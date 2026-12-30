@@ -52,4 +52,47 @@ object TranscriptFormatter {
     fun formatTranscript(messagesChronological: List<MessageEntity>): String {
         return messagesChronological.joinToString("\n") { formatLine(it) }
     }
+
+    fun formatTimeOnly(epochSec: Long): String {
+        return DateTimeFormatter.ofPattern("HH:mm")
+            .withZone(ZoneId.systemDefault())
+            .format(Instant.ofEpochSecond(epochSec))
+    }
+
+    fun buildFastReplyPrompt(
+        customInstructions: String,
+        matchMyStyle: Boolean,
+        replyToMessage: MessageEntity?,
+        roughDraftNote: String?
+    ): String {
+        return buildString {
+            appendLine("Твоя задача — написать ОДИН готовый ответ от моего лица («Я») для отправки в этот Telegram-чат.")
+            appendLine()
+            appendLine("Моя цель и правила для этого собеседника:")
+            appendLine(customInstructions.trim())
+
+            if (matchMyStyle) {
+                appendLine()
+                appendLine(
+                    "Стиль: внимательно изучи мои предыдущие сообщения (помеченные как «Я:») в переписке ниже и точно повтори мой стиль письма — длину фраз, язык, степень формальности, пунктуацию, регистр и привычку (или её отсутствие) использовать эмодзи. Ответ должен звучать максимально естественно, как будто написал именно я."
+                )
+            }
+
+            if (replyToMessage != null) {
+                appendLine()
+                appendLine("Ответ адресуется конкретно на это сообщение:")
+                appendLine(formatLine(replyToMessage))
+            }
+
+            val note = roughDraftNote?.trim().orEmpty()
+            if (note.isNotEmpty()) {
+                appendLine()
+                appendLine("Мой черновой тезис / направление ответа (перефразируй и доведи до идеала с учётом цели и стиля):")
+                appendLine(note)
+            }
+
+            appendLine()
+            append("Формат вывода: верни ТОЛЬКО готовый текст сообщения для отправки. Без кавычек, без пояснений, без префиксов вроде «Ответ:» и без вариантов.")
+        }
+    }
 }

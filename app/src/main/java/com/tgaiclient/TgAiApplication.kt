@@ -6,9 +6,15 @@ import com.tgaiclient.data.db.AppDatabase
 import com.tgaiclient.data.prefs.SecurePrefs
 import com.tgaiclient.sync.ChatSyncManager
 import com.tgaiclient.tdlib.TdLibManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 
 class TgAiApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     lateinit var securePrefs: SecurePrefs
         private set
     lateinit var database: AppDatabase
@@ -24,6 +30,12 @@ class TgAiApplication : Application() {
         super.onCreate()
         securePrefs = SecurePrefs(this)
         database = AppDatabase.getInstance(this)
+        appScope.launch {
+            val promptDao = database.replyPromptDao()
+            if (promptDao.getPromptCount() == 0) {
+                promptDao.insertPrompts(AppDatabase.DEFAULT_STARTER_PROMPTS)
+            }
+        }
         tdLibManager = TdLibManager(
             context = this,
             securePrefs = securePrefs,

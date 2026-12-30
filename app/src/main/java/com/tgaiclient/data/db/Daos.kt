@@ -107,3 +107,27 @@ interface MessageDao {
     @Query("DELETE FROM messages")
     suspend fun deleteAllMessages()
 }
+
+@Dao
+interface ReplyPromptDao {
+    @Query("SELECT * FROM reply_prompts ORDER BY id ASC")
+    fun observeAllPrompts(): Flow<List<ReplyPromptEntity>>
+
+    @Query("SELECT COUNT(*) FROM reply_prompts")
+    suspend fun getPromptCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPrompt(prompt: ReplyPromptEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPrompts(prompts: List<ReplyPromptEntity>)
+
+    @Query("DELETE FROM reply_prompts WHERE id = :promptId")
+    suspend fun deletePrompt(promptId: Long)
+
+    @Query("SELECT * FROM chat_reply_prefs WHERE chatId = :chatId LIMIT 1")
+    fun observeChatReplyPrefs(chatId: Long): Flow<ChatReplyPrefsEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChatReplyPrefs(prefs: ChatReplyPrefsEntity)
+}

@@ -6,7 +6,9 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +25,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.ScheduleSend
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -36,8 +42,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FileDownloadDone
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,7 +54,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -55,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -66,15 +77,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.tgaiclient.ai.TranscriptFormatter
 import com.tgaiclient.data.db.MessageEntity
+import com.tgaiclient.data.db.ReplyPromptEntity
 import com.tgaiclient.export.ChatExporter
 import com.tgaiclient.export.ExportFormat
+import com.tgaiclient.tdlib.ScheduledMessageItem
 import com.tgaiclient.ui.theme.AccentBlue
 import com.tgaiclient.ui.theme.AccentPurple
 import com.tgaiclient.ui.theme.BgDark
@@ -102,16 +117,22 @@ fun ChatScreen(
     val draftText by viewModel.draftText.collectAsState()
     val replyToMessage by viewModel.replyToMessage.collectAsState()
     val isSendingMessage by viewModel.isSendingMessage.collectAsState()
+    val isDraftingFastReply by viewModel.isDraftingFastReply.collectAsState()
+    val replyPrompts by viewModel.replyPrompts.collectAsState()
+    val activeReplyPrompt by viewModel.activeReplyPrompt.collectAsState()
+    val replyContextCount by viewModel.replyContextCount.collectAsState()
+    val scheduledMessages by viewModel.scheduledMessages.collectAsState()
 
     LaunchedEffect(Unit) {
-        viewModel.sendError.collect { err ->
-            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+        viewModel.uiNotice.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
     }
 
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var showSyncSheet by rememberSaveable { mutableStateOf(false) }
     var showAiSheet by rememberSaveable { mutableStateOf(false) }
+    var showPromptsSheet by rememberSaveable { mutableStateOf(false) }
     var showExportMenu by rememberSaveable { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -217,9 +238,20 @@ fun ChatScreen(
                 draftText = draftText,
                 replyToMessage = replyToMessage,
                 isSending = isSendingMessage,
+                isDraftingFastReply = isDraftingFastReply,
+                replyPrompts = replyPrompts,
+                activePrompt = activeReplyPrompt,
+                contextCount = replyContextCount,
+                scheduledMessages = scheduledMessages,
                 onDraftChanged = { viewModel.updateDraftText(it) },
                 onCancelReply = { viewModel.setReplyToMessage(null) },
-                onSend = { viewModel.sendMessage() }
+                onSelectPrompt = { viewModel.selectPromptForChat(it) },
+                onChangeContextCount = { viewModel.updateReplyContextCount(it) },
+                onOpenManagePrompts = { showPromptsSheet = true },
+                onGenerateFastReply = { viewModel.generateFastAiReply() },
+                onSendNow = { viewModel.sendMessage(scheduleDelayMinutes = null) },
+                onScheduleSend = { delayMinutes -> viewModel.sendMessage(scheduleDelayMinutes = delayMinutes) },
+                onCancelScheduled = { msgId -> viewModel.cancelScheduledMessage(msgId) }
             )
         }
     ) { padding ->
@@ -395,17 +427,47 @@ fun ChatScreen(
             }
         )
     }
+    if (showPromptsSheet) {
+        ReplyPromptsBottomSheet(
+            prompts = replyPrompts,
+            activePromptId = activeReplyPrompt?.id,
+            onDismiss = { showPromptsSheet = false },
+            onSelectPrompt = { viewModel.selectPromptForChat(it) },
+            onSavePrompt = { existingId, name, instructions, defaultContext, matchStyle ->
+                viewModel.saveReplyPrompt(existingId, name, instructions, defaultContext, matchStyle)
+            },
+            onDeletePrompt = { viewModel.deleteReplyPrompt(it) }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageComposerBar(
     draftText: String,
     replyToMessage: MessageEntity?,
     isSending: Boolean,
+    isDraftingFastReply: Boolean,
+    replyPrompts: List<ReplyPromptEntity>,
+    activePrompt: ReplyPromptEntity?,
+    contextCount: Int,
+    scheduledMessages: List<ScheduledMessageItem>,
     onDraftChanged: (String) -> Unit,
     onCancelReply: () -> Unit,
-    onSend: () -> Unit
+    onSelectPrompt: (ReplyPromptEntity) -> Unit,
+    onChangeContextCount: (Int) -> Unit,
+    onOpenManagePrompts: () -> Unit,
+    onGenerateFastReply: () -> Unit,
+    onSendNow: () -> Unit,
+    onScheduleSend: (Int) -> Unit,
+    onCancelScheduled: (Long) -> Unit
 ) {
+    var showScheduleMenu by rememberSaveable { mutableStateOf(false) }
+    var showCustomDelayDialog by rememberSaveable { mutableStateOf(false) }
+    var customMinutesInput by rememberSaveable { mutableStateOf("15") }
+    var showContextMenu by rememberSaveable { mutableStateOf(false) }
+    var expandScheduled by rememberSaveable { mutableStateOf(false) }
+
     Surface(
         color = SurfaceDark,
         tonalElevation = 3.dp,
@@ -415,6 +477,144 @@ private fun MessageComposerBar(
             .imePadding()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            // Scheduled replies strip (if any queued on Telegram servers)
+            if (scheduledMessages.isNotEmpty()) {
+                Surface(
+                    color = SurfaceVariantDark,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expandScheduled = !expandScheduled },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = AccentBlue,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Отложенных ответов: ${scheduledMessages.size}" +
+                                    if (expandScheduled) " (скрыть)" else " (показать)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AccentBlue
+                            )
+                        }
+                        if (expandScheduled) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                scheduledMessages.forEach { item ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = TranscriptFormatter.formatTimeOnly(item.sendDateEpochSec),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = StealthGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = item.text,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = { onCancelScheduled(item.id) },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Отменить отправку",
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fast AI Reply Prompt Switcher Row
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item(key = "context_count") {
+                    Box {
+                        Surface(
+                            color = SurfaceVariantDark,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.clickable { showContextMenu = true }
+                        ) {
+                            Text(
+                                text = "X=$contextCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AccentBlue,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showContextMenu,
+                            onDismissRequest = { showContextMenu = false }
+                        ) {
+                            listOf(10, 20, 50, 100, 200, 500).forEach { count ->
+                                DropdownMenuItem(
+                                    text = { Text("Последние $count сообщений") },
+                                    onClick = {
+                                        showContextMenu = false
+                                        onChangeContextCount(count)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                items(replyPrompts, key = { it.id }) { prompt ->
+                    val isSelected = prompt.id == activePrompt?.id
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelectPrompt(prompt) },
+                        label = {
+                            Text(
+                                text = prompt.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    )
+                }
+
+                item(key = "manage_prompts") {
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenManagePrompts,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("Промпты") }
+                    )
+                }
+            }
+
             if (replyToMessage != null) {
                 Surface(
                     color = SurfaceVariantDark,
@@ -470,44 +670,172 @@ private fun MessageComposerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                // Fast AI Draft Button
+                FilledTonalIconButton(
+                    onClick = onGenerateFastReply,
+                    enabled = !isDraftingFastReply && !isSending,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = SurfaceVariantDark,
+                        contentColor = AccentPurple
+                    ),
+                    modifier = Modifier
+                        .padding(bottom = 4.dp)
+                        .size(44.dp)
+                ) {
+                    if (isDraftingFastReply) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = AccentPurple
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = "Быстрый AI-черновик"
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = draftText,
                     onValueChange = onDraftChanged,
-                    placeholder = { Text("Написать сообщение...") },
+                    placeholder = {
+                        Text(
+                            text = activePrompt?.let { "Ответ или тезис (${it.name})..." }
+                                ?: "Написать сообщение...",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     maxLines = 5,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.weight(1f)
                 )
-                FilledIconButton(
-                    onClick = onSend,
-                    enabled = !isSending && draftText.isNotBlank(),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = AccentBlue,
-                        contentColor = BgDark
-                    ),
+
+                // Postpone / Schedule button + dropdown
+                Box {
+                    IconButton(
+                        onClick = { showScheduleMenu = true },
+                        enabled = !isSending && draftText.isNotBlank(),
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .size(42.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ScheduleSend,
+                            contentDescription = "Отложить отправку",
+                            tint = if (draftText.isNotBlank()) AccentBlue else TextSecondary
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showScheduleMenu,
+                        onDismissRequest = { showScheduleMenu = false }
+                    ) {
+                        val nowSec = System.currentTimeMillis() / 1000L
+                        listOf(
+                            5 to "Через 5 мин",
+                            10 to "Через 10 мин",
+                            30 to "Через 30 мин",
+                            60 to "Через 1 час"
+                        ).forEach { (minutes, label) ->
+                            val eta = TranscriptFormatter.formatTimeOnly(nowSec + minutes * 60L)
+                            DropdownMenuItem(
+                                text = { Text("$label ($eta)") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showScheduleMenu = false
+                                    onScheduleSend(minutes)
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Другое время (мин)...") },
+                            onClick = {
+                                showScheduleMenu = false
+                                showCustomDelayDialog = true
+                            }
+                        )
+                    }
+                }
+
+                // Send button: tap = send now, long press = open postpone menu
+                val canSend = !isSending && draftText.isNotBlank()
+                Surface(
+                    color = if (canSend) AccentBlue else SurfaceVariantDark,
+                    shape = CircleShape,
                     modifier = Modifier
                         .padding(bottom = 4.dp)
-                        .size(46.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            enabled = canSend,
+                            onClick = onSendNow,
+                            onLongClick = { showScheduleMenu = true }
+                        )
                 ) {
-                    if (isSending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = BgDark
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Отправить"
-                        )
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isSending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = BgDark
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Отправить (удерживайте для отложенной отправки)",
+                                tint = if (canSend) BgDark else TextSecondary
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showCustomDelayDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomDelayDialog = false },
+            title = { Text("Отложить отправку") },
+            text = {
+                OutlinedTextField(
+                    value = customMinutesInput,
+                    onValueChange = { customMinutesInput = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Через сколько минут") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val mins = customMinutesInput.toIntOrNull()
+                        if (mins != null && mins > 0) {
+                            showCustomDelayDialog = false
+                            onScheduleSend(mins)
+                        }
+                    }
+                ) {
+                    Text("Запланировать")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDelayDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 }
 

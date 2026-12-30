@@ -56,3 +56,20 @@ data class ChatMessageCount(
     val chatId: Long,
     val count: Int
 )
+
+@Entity(tableName = "reply_prompts")
+data class ReplyPromptEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val instructions: String,
+    val defaultContextMessages: Int = 50,
+    val matchMyStyle: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "chat_reply_prefs")
+data class ChatReplyPrefsEntity(
+    @PrimaryKey val chatId: Long,
+    val activePromptId: Long?,
+    val contextMessageCount: Int = 50
+)

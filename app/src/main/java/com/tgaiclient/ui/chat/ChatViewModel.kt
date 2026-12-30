@@ -8,15 +8,19 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tgaiclient.TgAiApplication
 import com.tgaiclient.ai.AiAnalysisRequest
+import com.tgaiclient.ai.TranscriptFormatter
 import com.tgaiclient.data.db.ChatEntity
+import com.tgaiclient.data.db.ChatReplyPrefsEntity
 import com.tgaiclient.data.db.FtsQuerySanitizer
 import com.tgaiclient.data.db.MessageEntity
+import com.tgaiclient.data.db.ReplyPromptEntity
 import com.tgaiclient.data.prefs.AiProvider
 import com.tgaiclient.export.ChatExporter
 import com.tgaiclient.export.ExportFormat
 import com.tgaiclient.sync.ChatSyncForegroundService
 import com.tgaiclient.sync.SyncProgress
 import com.tgaiclient.sync.SyncRequest
+import com.tgaiclient.tdlib.ScheduledMessageItem
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +29,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -46,6 +51,7 @@ class ChatViewModel(
     private val app = application as TgAiApplication
     private val chatDao = app.database.chatDao()
     private val messageDao = app.database.messageDao()
+    private val replyPromptDao = app.database.replyPromptDao()
     private val tdLib = app.tdLibManager
     private val syncManager = app.syncManager
     private val aiClient = app.aiClient
@@ -85,14 +91,50 @@ class ChatViewModel(
     private val _isSendingMessage = MutableStateFlow(false)
     val isSendingMessage: StateFlow<Boolean> = _isSendingMessage.asStateFlow()
 
-    private val _sendError = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val sendError: SharedFlow<String> = _sendError.asSharedFlow()
+    private val _isDraftingFastReply = MutableStateFlow(false)
+    val isDraftingFastReply: StateFlow<Boolean> = _isDraftingFastReply.asStateFlow()
+
+    private val _scheduledMessages = MutableStateFlow<List<ScheduledMessageItem>>(emptyList())
+    val scheduledMessages: StateFlow<List<ScheduledMessageItem>> = _scheduledMessages.asStateFlow()
+
+    private val _uiNotice = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val uiNotice: SharedFlow<String> = _uiNotice.asSharedFlow()
+
+    val replyPrompts: StateFlow<List<ReplyPromptEntity>> = replyPromptDao.observeAllPrompts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val chatReplyPrefs: StateFlow<ChatReplyPrefsEntity?> =
+        replyPromptDao.observeChatReplyPrefs(chatId)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val activeReplyPrompt: StateFlow<ReplyPromptEntity?> = combine(
+        replyPrompts,
+        chatReplyPrefs
+    ) { prompts, prefs ->
+        val selectedId = prefs?.activePromptId
+        prompts.firstOrNull { it.id == selectedId } ?: prompts.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val replyContextCount: StateFlow<Int> = combine(
+        chatReplyPrefs,
+        activeReplyPrompt
+    ) { prefs, prompt ->
+        prefs?.contextMessageCount ?: prompt?.defaultContextMessages ?: 50
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 50)
 
     init {
+        refreshScheduledMessages()
         viewModelScope.launch {
             tdLib.sendFailures.collect { (failedChatId, errorMsg) ->
                 if (failedChatId == chatId) {
-                    _sendError.tryEmit("Ошибка доставки: $errorMsg")
+                    _uiNotice.tryEmit("Ошибка доставки: $errorMsg")
+                }
+            }
+        }
+        viewModelScope.launch {
+            tdLib.scheduledUpdates.collect { updatedChatId ->
+                if (updatedChatId == chatId) {
+                    refreshScheduledMessages()
                 }
             }
         }
@@ -110,25 +152,188 @@ class ChatViewModel(
         _draftText.value = text.trim()
     }
 
-    fun sendMessage() {
+    fun selectPromptForChat(prompt: ReplyPromptEntity) {
+        viewModelScope.launch {
+            replyPromptDao.upsertChatReplyPrefs(
+                ChatReplyPrefsEntity(
+                    chatId = chatId,
+                    activePromptId = prompt.id,
+                    contextMessageCount = prompt.defaultContextMessages
+                )
+            )
+        }
+    }
+
+    fun updateReplyContextCount(count: Int) {
+        val safeCount = count.coerceIn(5, 2000)
+        viewModelScope.launch {
+            replyPromptDao.upsertChatReplyPrefs(
+                ChatReplyPrefsEntity(
+                    chatId = chatId,
+                    activePromptId = activeReplyPrompt.value?.id,
+                    contextMessageCount = safeCount
+                )
+            )
+        }
+    }
+
+    fun saveReplyPrompt(
+        existingId: Long?,
+        name: String,
+        instructions: String,
+        defaultContextMessages: Int,
+        matchMyStyle: Boolean
+    ) {
+        viewModelScope.launch {
+            val savedId = replyPromptDao.upsertPrompt(
+                ReplyPromptEntity(
+                    id = existingId ?: 0L,
+                    name = name.trim(),
+                    instructions = instructions.trim(),
+                    defaultContextMessages = defaultContextMessages.coerceIn(5, 2000),
+                    matchMyStyle = matchMyStyle
+                )
+            )
+            val targetId = existingId ?: savedId
+            replyPromptDao.upsertChatReplyPrefs(
+                ChatReplyPrefsEntity(
+                    chatId = chatId,
+                    activePromptId = targetId,
+                    contextMessageCount = defaultContextMessages.coerceIn(5, 2000)
+                )
+            )
+        }
+    }
+
+    fun deleteReplyPrompt(promptId: Long) {
+        viewModelScope.launch {
+            replyPromptDao.deletePrompt(promptId)
+        }
+    }
+
+    fun generateFastAiReply() {
+        if (_isDraftingFastReply.value) return
+        viewModelScope.launch {
+            val currentSettings = settings.value
+            val (provider, apiKey, model) = when {
+                currentSettings.preferredProvider == AiProvider.GEMINI && currentSettings.geminiApiKey.isNotBlank() ->
+                    Triple(AiProvider.GEMINI, currentSettings.geminiApiKey, currentSettings.geminiModel)
+
+                currentSettings.preferredProvider == AiProvider.OPENAI && currentSettings.openAiApiKey.isNotBlank() ->
+                    Triple(AiProvider.OPENAI, currentSettings.openAiApiKey, currentSettings.openAiModel)
+
+                currentSettings.geminiApiKey.isNotBlank() ->
+                    Triple(AiProvider.GEMINI, currentSettings.geminiApiKey, currentSettings.geminiModel)
+
+                currentSettings.openAiApiKey.isNotBlank() || currentSettings.openAiBaseUrl != com.tgaiclient.data.prefs.AppSettings.DEFAULT_OPENAI_BASE_URL ->
+                    Triple(AiProvider.OPENAI, currentSettings.openAiApiKey, currentSettings.openAiModel)
+
+                else -> {
+                    _uiNotice.tryEmit("Добавьте API-ключ Gemini или OpenAI в Настройках для быстрого AI-ответа")
+                    return@launch
+                }
+            }
+
+            val contextLimit = replyContextCount.value.coerceIn(5, 2000)
+            val latestDesc = messageDao.getLatestMessages(chatId, contextLimit)
+            if (latestDesc.isEmpty()) {
+                _uiNotice.tryEmit("Сначала проиндексируйте хотя бы несколько сообщений этого чата")
+                return@launch
+            }
+
+            val activePrompt = activeReplyPrompt.value
+            val instructions = activePrompt?.instructions
+                ?: "Напиши естественный, уместный ответ от моего лица на последние сообщения."
+            val matchStyle = activePrompt?.matchMyStyle ?: true
+
+            val fullPrompt = TranscriptFormatter.buildFastReplyPrompt(
+                customInstructions = instructions,
+                matchMyStyle = matchStyle,
+                replyToMessage = _replyToMessage.value,
+                roughDraftNote = _draftText.value.takeIf { it.isNotBlank() }
+            )
+
+            _isDraftingFastReply.value = true
+            try {
+                val result = aiClient.analyze(
+                    AiAnalysisRequest(
+                        provider = provider,
+                        apiKey = apiKey,
+                        model = model,
+                        openAiBaseUrl = currentSettings.openAiBaseUrl,
+                        userPrompt = fullPrompt,
+                        chatTitle = chat.value?.title ?: "Чат #$chatId",
+                        messagesChronological = latestDesc.asReversed(),
+                        attachGeminiMedia = false
+                    )
+                )
+                val cleaned = result.responseText
+                    .trim()
+                    .removePrefix("\"")
+                    .removeSuffix("\"")
+                    .removePrefix("«")
+                    .removeSuffix("»")
+                    .trim()
+                _draftText.value = cleaned
+            } catch (e: Exception) {
+                _uiNotice.tryEmit(e.message ?: "Ошибка генерации AI-ответа")
+            } finally {
+                _isDraftingFastReply.value = false
+            }
+        }
+    }
+
+    fun sendMessage(scheduleDelayMinutes: Int? = null) {
         val text = _draftText.value.trim()
         if (text.isEmpty() || _isSendingMessage.value) return
         val replyId = _replyToMessage.value?.id
         viewModelScope.launch {
             _isSendingMessage.value = true
             try {
-                tdLib.sendTextMessage(
+                val scheduledEpochSec = tdLib.sendTextMessage(
                     chatId = chatId,
                     text = text,
-                    replyToMessageId = replyId
+                    replyToMessageId = replyId,
+                    scheduleDelayMinutes = scheduleDelayMinutes
                 )
                 _draftText.value = ""
                 _replyToMessage.value = null
+                if (scheduledEpochSec != null && scheduleDelayMinutes != null) {
+                    val timeLabel = TranscriptFormatter.formatTimeOnly(scheduledEpochSec)
+                    _uiNotice.tryEmit("Запланировано на $timeLabel (через ${formatDelayLabel(scheduleDelayMinutes)})")
+                    refreshScheduledMessages()
+                }
             } catch (e: Exception) {
-                _sendError.tryEmit(e.message ?: "Не удалось отправить сообщение")
+                _uiNotice.tryEmit(e.message ?: "Не удалось отправить сообщение")
             } finally {
                 _isSendingMessage.value = false
             }
+        }
+    }
+
+    fun refreshScheduledMessages() {
+        viewModelScope.launch {
+            _scheduledMessages.value = tdLib.getScheduledMessages(chatId)
+        }
+    }
+
+    fun cancelScheduledMessage(messageId: Long) {
+        viewModelScope.launch {
+            try {
+                tdLib.cancelScheduledMessage(chatId, messageId)
+                _uiNotice.tryEmit("Отложенный ответ отменён")
+                refreshScheduledMessages()
+            } catch (e: Exception) {
+                _uiNotice.tryEmit("Не удалось отменить: ${e.message}")
+            }
+        }
+    }
+
+    private fun formatDelayLabel(minutes: Int): String {
+        return when {
+            minutes < 60 -> "$minutes мин"
+            minutes % 60 == 0 -> "${minutes / 60} ч"
+            else -> "${minutes / 60} ч ${minutes % 60} мин"
         }
     }
 

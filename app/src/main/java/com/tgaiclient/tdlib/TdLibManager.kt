@@ -31,6 +31,13 @@ import kotlin.coroutines.resumeWithException
 
 class TdLibException(val code: Int, override val message: String) : Exception("TDLib [$code]: $message")
 
+data class ScheduledMessageItem(
+    val id: Long,
+    val chatId: Long,
+    val text: String,
+    val sendDateEpochSec: Long
+)
+
 sealed interface AuthUiState {
     data object NeedApiCredentials : AuthUiState
     data object Initializing : AuthUiState
@@ -81,6 +88,9 @@ class TdLibManager(
 
     private val _sendFailures = MutableSharedFlow<Pair<Long, String>>(extraBufferCapacity = 16)
     val sendFailures: SharedFlow<Pair<Long, String>> = _sendFailures.asSharedFlow()
+
+    private val _scheduledUpdates = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+    val scheduledUpdates: SharedFlow<Long> = _scheduledUpdates.asSharedFlow()
 
     private val userNameCache = ConcurrentHashMap<Long, String>()
     private val chatTitleCache = ConcurrentHashMap<Long, String>()
@@ -140,8 +150,12 @@ class TdLibManager(
                 val msg = obj.message
                 val oldId = obj.oldMessageId
                 scope.launch {
-                    val entity = toMessageEntity(msg)
-                    messageDao.replaceMessage(oldId, entity)
+                    if (msg.schedulingState == null) {
+                        val entity = toMessageEntity(msg)
+                        messageDao.replaceMessage(oldId, entity)
+                    } else {
+                        _scheduledUpdates.tryEmit(msg.chatId)
+                    }
                 }
             }
             is TdApi.UpdateMessageSendFailed -> {
@@ -149,7 +163,11 @@ class TdLibManager(
                 val oldId = obj.oldMessageId
                 val reason = obj.error?.message ?: "Не удалось отправить сообщение"
                 scope.launch {
-                    messageDao.deleteMessage(chatId, oldId)
+                    if (obj.message.schedulingState == null) {
+                        messageDao.deleteMessage(chatId, oldId)
+                    } else {
+                        _scheduledUpdates.tryEmit(chatId)
+                    }
                     _sendFailures.tryEmit(chatId to reason)
                 }
             }
@@ -438,13 +456,16 @@ class TdLibManager(
     }
 
     /**
-     * Sends a text message (optionally replying to a specific message ID) without calling OpenChat or ViewMessages.
+     * Sends a text message immediately or schedules it on Telegram servers for [scheduleDelayMinutes] later,
+     * without calling OpenChat or ViewMessages.
+     * Returns the scheduled epoch seconds if scheduled, or null if sent immediately.
      */
     suspend fun sendTextMessage(
         chatId: Long,
         text: String,
-        replyToMessageId: Long? = null
-    ): MessageEntity {
+        replyToMessageId: Long? = null,
+        scheduleDelayMinutes: Int? = null
+    ): Long? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) {
             throw IllegalArgumentException("Сообщение не может быть пустым")
@@ -454,8 +475,18 @@ class TdLibManager(
                 messageId = targetId
             }
         }
+        val scheduledEpochSec = scheduleDelayMinutes
+            ?.takeIf { it > 0 }
+            ?.let { delayMin -> (System.currentTimeMillis() / 1000L) + delayMin * 60L }
+
         val options = TdApi.MessageSendOptions().apply {
             fromBackground = true
+            if (scheduledEpochSec != null) {
+                schedulingState = TdApi.MessageSchedulingStateSendAtDate(
+                    scheduledEpochSec.toInt(),
+                    0
+                )
+            }
         }
         val content = TdApi.InputMessageText(
             TdApi.FormattedText(trimmed, null),
@@ -472,9 +503,42 @@ class TdLibManager(
                 content
             )
         )
-        val entity = toMessageEntity(sent)
-        messageDao.upsertMessage(entity)
-        return entity
+        if (scheduledEpochSec == null) {
+            val entity = toMessageEntity(sent)
+            messageDao.upsertMessage(entity)
+        } else {
+            _scheduledUpdates.tryEmit(chatId)
+        }
+        return scheduledEpochSec
+    }
+
+    suspend fun getScheduledMessages(chatId: Long): List<ScheduledMessageItem> {
+        return try {
+            val result = send(TdApi.GetChatScheduledMessages(chatId))
+            result.messages
+                ?.mapNotNull { msg ->
+                    val sendAt = (msg.schedulingState as? TdApi.MessageSchedulingStateSendAtDate)
+                        ?.sendDate
+                        ?.toLong()
+                        ?: msg.date.toLong()
+                    val extracted = MessageMapper.extractContent(msg.content)
+                    ScheduledMessageItem(
+                        id = msg.id,
+                        chatId = msg.chatId,
+                        text = extracted.text.ifBlank { extracted.mediaType?.let { "[media: $it]" } ?: "Сообщение" },
+                        sendDateEpochSec = sendAt
+                    )
+                }
+                ?.sortedBy { it.sendDateEpochSec }
+                .orEmpty()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    suspend fun cancelScheduledMessage(chatId: Long, messageId: Long) {
+        send(TdApi.DeleteMessages(chatId, longArrayOf(messageId), true))
+        _scheduledUpdates.tryEmit(chatId)
     }
 
     private suspend fun toMessageEntity(msg: TdApi.Message): MessageEntity {

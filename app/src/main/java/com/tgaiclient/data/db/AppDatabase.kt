@@ -4,23 +4,81 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
         ChatEntity::class,
         MessageEntity::class,
-        MessageFtsEntity::class
+        MessageFtsEntity::class,
+        ReplyPromptEntity::class,
+        ChatReplyPrefsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun messageDao(): MessageDao
+    abstract fun replyPromptDao(): ReplyPromptDao
 
     companion object {
         @Volatile
         private var instance: AppDatabase? = null
+
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reply_prompts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `instructions` TEXT NOT NULL,
+                        `defaultContextMessages` INTEGER NOT NULL,
+                        `matchMyStyle` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_reply_prefs` (
+                        `chatId` INTEGER PRIMARY KEY NOT NULL,
+                        `activePromptId` INTEGER,
+                        `contextMessageCount` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val DEFAULT_STARTER_PROMPTS = listOf(
+            ReplyPromptEntity(
+                name = "Границы и позиция",
+                instructions = "Отвечай спокойно, уверенно и с уважением к себе, чётко удерживая личные границы и рычаг в диалоге. Без оправданий, суеты и лишних эмоций.",
+                defaultContextMessages = 50,
+                matchMyStyle = true
+            ),
+            ReplyPromptEntity(
+                name = "Коротко и чётко",
+                instructions = "Ответь максимально лаконично и по делу, как в живой переписке, без воды и формальностей.",
+                defaultContextMessages = 30,
+                matchMyStyle = true
+            ),
+            ReplyPromptEntity(
+                name = "Переговоры / рычаг",
+                instructions = "Отвечай стратегически: сохраняй сильную переговорную позицию, не соглашайся на невыгодные условия и мягко направляй разговор к нужному мне результату.",
+                defaultContextMessages = 80,
+                matchMyStyle = true
+            ),
+            ReplyPromptEntity(
+                name = "Тёплый и спокойный",
+                instructions = "Ответь доброжелательно, естественно и эмпатично, поддерживая комфортный контакт без навязчивости.",
+                defaultContextMessages = 40,
+                matchMyStyle = true
+            )
+        )
 
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
@@ -29,6 +87,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "tg_ai_client.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

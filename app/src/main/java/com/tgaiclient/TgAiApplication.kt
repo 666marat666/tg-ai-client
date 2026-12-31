@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 class TgAiApplication : Application() {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var securePrefs: SecurePrefs
         private set

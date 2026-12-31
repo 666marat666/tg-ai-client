@@ -107,7 +107,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         onSuccess: (String) -> Unit,
         onError: (String) -> Unit
     ) {
-        viewModelScope.launch {
+        // Run in appScope so leaving Settings before write completes cannot produce a truncated JSON file
+        app.appScope.launch {
             try {
                 SettingsBackupManager.exportToUri(
                     context = app,
@@ -115,9 +116,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     securePrefs = prefs,
                     replyPromptDao = app.database.replyPromptDao()
                 )
-                onSuccess("Бэкап ключей и промптов сохранён")
+                withContext(Dispatchers.Main) {
+                    onSuccess("Бэкап ключей и промптов сохранён")
+                }
             } catch (e: Exception) {
-                onError("Ошибка сохранения бэкапа: ${e.message}")
+                withContext(Dispatchers.Main) {
+                    onError("Ошибка сохранения бэкапа: ${e.message}")
+                }
             }
         }
     }

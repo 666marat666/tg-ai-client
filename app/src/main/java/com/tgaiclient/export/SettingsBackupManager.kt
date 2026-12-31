@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 
 @Serializable
@@ -41,23 +42,114 @@ data class PromptsVaultPayload(
 @Serializable
 data class FullBackupFile(
     val version: Int = 2,
-    val settings: PortableSettingsSnapshot,
+    val settings: PortableSettingsSnapshot = PortableSettingsSnapshot(),
     val replyPrompts: List<BackupReplyPrompt> = emptyList()
 )
 
 data class BackupRestoreSummary(
     val settings: AppSettings,
     val importedPromptsCount: Int,
+    val updatedPromptsCount: Int = 0,
     val importedAttachmentsCount: Int
 )
 
 object SettingsBackupManager {
     private const val PROMPTS_VAULT_FILE = "tg_ai_prompts_vault.bin"
 
-    private val json = Json {
+    internal val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
         encodeDefaults = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    fun serializeBackup(backup: FullBackupFile): String {
+        return json.encodeToString(backup)
+    }
+
+    /**
+     * Parses backup JSON from v1.3.0, v1.4.0, v1.5.0+ and gracefully recovers from:
+     * - UTF-8 BOM or stray NUL bytes
+     * - trailing garbage left behind by Android SAF non-truncated overwrites ("w" vs "wt")
+     * - flat PortableSettingsSnapshot JSON without the outer "settings" wrapper
+     * - null values for defaulted fields
+     */
+    fun parseBackupJson(raw: String): FullBackupFile {
+        val cleaned = raw
+            .replace("\uFEFF", "")
+            .replace("\u0000", "")
+            .trim()
+
+        if (cleaned.isEmpty()) {
+            throw IllegalArgumentException(
+                "Файл бэкапа пустой (0 байт). Сохраните бэкап заново и дождитесь уведомления «Бэкап сохранён»."
+            )
+        }
+
+        // First extract balanced top-level JSON object if there is trailing garbage after '}'
+        val candidate = extractFirstJsonObject(cleaned) ?: cleaned
+
+        // Check for common mistake: user picked a chat export JSON instead of a settings backup
+        val rootObj = try {
+            json.parseToJsonElement(candidate).jsonObject
+        } catch (e: Exception) {
+            throw IllegalArgumentException(
+                "Файл не является корректным JSON-бэкапом настроек (${e.message?.take(120)})"
+            )
+        }
+
+        if ("chatId" in rootObj && "messages" in rootObj && "settings" !in rootObj) {
+            throw IllegalArgumentException(
+                "Это файл экспорта переписки чата, а не бэкап настроек/ключей. Выберите файл tg-ai-client-backup.json."
+            )
+        }
+
+        // Support flat settings snapshot JSON if user saved/edited only the settings object
+        if ("settings" !in rootObj && ("apiId" in rootObj || "apiHash" in rootObj || "geminiApiKey" in rootObj || "openAiApiKey" in rootObj)) {
+            val flatSettings = json.decodeFromString<PortableSettingsSnapshot>(candidate)
+            return FullBackupFile(version = 1, settings = flatSettings, replyPrompts = emptyList())
+        }
+
+        return json.decodeFromString<FullBackupFile>(candidate)
+    }
+
+    /**
+     * Extracts the first balanced top-level `{ ... }` object, ignoring braces inside quoted strings.
+     * Recovers backups that were overwritten on Android without "wt" truncation and have trailing bytes.
+     */
+    internal fun extractFirstJsonObject(text: String): String? {
+        val start = text.indexOf('{')
+        if (start < 0) return null
+
+        var depth = 0
+        var inString = false
+        var escaped = false
+
+        for (i in start until text.length) {
+            val ch = text[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            return text.substring(start, i + 1)
+                        }
+                    }
+                }
+            }
+        }
+        return null
     }
 
     suspend fun mirrorPromptsToAutoBackupVault(
@@ -106,10 +198,18 @@ object SettingsBackupManager {
             settings = securePrefs.exportSnapshot(),
             replyPrompts = prompts
         )
-        val encoded = json.encodeToString(payload)
-        context.contentResolver.openOutputStream(uri)?.use { stream ->
-            stream.write(encoded.toByteArray(Charsets.UTF_8))
+        val encoded = serializeBackup(payload).toByteArray(Charsets.UTF_8)
+        // Use "wt" mode so overwriting an existing backup file always truncates old trailing bytes on Android 10+
+        val stream = try {
+            context.contentResolver.openOutputStream(uri, "wt")
+        } catch (_: Throwable) {
+            context.contentResolver.openOutputStream(uri)
         } ?: throw IllegalStateException("Не удалось открыть файл для записи")
+
+        stream.use { out ->
+            out.write(encoded)
+            out.flush()
+        }
     }
 
     suspend fun importFromUri(
@@ -122,9 +222,9 @@ object SettingsBackupManager {
             stream.readBytes().toString(Charsets.UTF_8)
         } ?: throw IllegalStateException("Не удалось прочитать файл бэкапа")
 
-        val backup = json.decodeFromString<FullBackupFile>(raw)
+        val backup = parseBackupJson(raw)
         val restoredSettings = securePrefs.importSnapshot(backup.settings)
-        val (addedPrompts, addedAttachments) = importPromptsWithAttachments(
+        val (addedPrompts, updatedPrompts, addedAttachments) = importPromptsWithAttachments(
             context = context,
             replyPromptDao = replyPromptDao,
             prompts = backup.replyPrompts
@@ -134,6 +234,7 @@ object SettingsBackupManager {
         BackupRestoreSummary(
             settings = restoredSettings,
             importedPromptsCount = addedPrompts,
+            updatedPromptsCount = updatedPrompts,
             importedAttachmentsCount = addedAttachments
         )
     }
@@ -163,13 +264,14 @@ object SettingsBackupManager {
         context: Context,
         replyPromptDao: ReplyPromptDao,
         prompts: List<BackupReplyPrompt>
-    ): Pair<Int, Int> {
-        if (prompts.isEmpty()) return 0 to 0
+    ): Triple<Int, Int, Int> {
+        if (prompts.isEmpty()) return Triple(0, 0, 0)
         val existingByName = replyPromptDao.getAllPromptsList()
             .associateBy { it.name.trim().lowercase() }
             .toMutableMap()
 
         var addedPrompts = 0
+        var updatedPrompts = 0
         var addedAttachments = 0
 
         for (bp in prompts) {
@@ -180,6 +282,20 @@ object SettingsBackupManager {
             val key = cleanName.lowercase()
             val existing = existingByName[key]
             val promptId = if (existing != null) {
+                val safeCtx = bp.defaultContextMessages.coerceIn(5, 2000)
+                if (existing.instructions != cleanInst ||
+                    existing.defaultContextMessages != safeCtx ||
+                    existing.matchMyStyle != bp.matchMyStyle
+                ) {
+                    replyPromptDao.upsertPrompt(
+                        existing.copy(
+                            instructions = cleanInst,
+                            defaultContextMessages = safeCtx,
+                            matchMyStyle = bp.matchMyStyle
+                        )
+                    )
+                    updatedPrompts++
+                }
                 existing.id
             } else {
                 val id = replyPromptDao.upsertPrompt(
@@ -221,6 +337,6 @@ object SettingsBackupManager {
                 }
             }
         }
-        return addedPrompts to addedAttachments
+        return Triple(addedPrompts, updatedPrompts, addedAttachments)
     }
 }

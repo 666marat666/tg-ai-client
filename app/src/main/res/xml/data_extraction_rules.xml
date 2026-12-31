@@ -2,14 +2,8 @@
 <data-extraction-rules>
     <cloud-backup>
         <include domain="file" path="tg_ai_autobackup_vault.bin" />
-        <exclude domain="sharedpref" path="tg_ai_secure_prefs.xml" />
-        <exclude domain="file" path="tdlib" />
-        <exclude domain="file" path="media" />
     </cloud-backup>
     <device-transfer>
         <include domain="file" path="tg_ai_autobackup_vault.bin" />
-        <exclude domain="sharedpref" path="tg_ai_secure_prefs.xml" />
-        <exclude domain="file" path="tdlib" />
-        <exclude domain="file" path="media" />
     </device-transfer>
 </data-extraction-rules>

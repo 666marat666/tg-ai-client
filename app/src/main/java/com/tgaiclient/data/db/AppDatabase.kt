@@ -13,9 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MessageEntity::class,
         MessageFtsEntity::class,
         ReplyPromptEntity::class,
-        ChatReplyPrefsEntity::class
+        ChatReplyPrefsEntity::class,
+        PromptAttachmentEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -49,6 +50,28 @@ abstract class AppDatabase : RoomDatabase() {
                         `contextMessageCount` INTEGER NOT NULL
                     )
                     """.trimIndent()
+                )
+            }
+        }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `prompt_attachments` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `promptId` INTEGER NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `extractedText` TEXT NOT NULL,
+                        `localFilePath` TEXT,
+                        `sizeBytes` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_prompt_attachments_promptId` ON `prompt_attachments` (`promptId`)"
                 )
             }
         }
@@ -87,7 +110,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "tg_ai_client.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

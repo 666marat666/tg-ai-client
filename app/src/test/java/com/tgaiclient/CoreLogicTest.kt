@@ -3,6 +3,8 @@ package com.tgaiclient
 import com.tgaiclient.ai.TranscriptFormatter
 import com.tgaiclient.data.db.FtsQuerySanitizer
 import com.tgaiclient.data.db.MessageEntity
+import com.tgaiclient.data.db.PromptAttachmentEntity
+import com.tgaiclient.export.DocumentTextExtractor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -98,5 +100,46 @@ class CoreLogicTest {
 
         assertTrue(prompt.contains("Последние 3 сообщ. в переписке уже отправлены МНОЙ"))
         assertTrue(prompt.contains("НЕ пиши ответ собеседника мне!"))
+    }
+
+    @Test
+    fun fastReplyPromptBuilder_combinesPromptFilesDirectionAndHistory() {
+        val peerMsg = MessageEntity(1L, 1L, 2L, "Клиент", false, 1_700_000_000L, "Давай созвонимся в субботу", null, null, null)
+        val attachment = PromptAttachmentEntity(
+            id = 1L,
+            promptId = 10L,
+            fileName = "boundaries.txt",
+            mimeType = "text/plain",
+            extractedText = "По выходным созвоны не провожу, рабочие слоты пн-пт 10-18.",
+            localFilePath = null,
+            sizeBytes = 100L
+        )
+
+        val prompt = TranscriptFormatter.buildFastReplyPrompt(
+            customInstructions = "Удерживай рабочие границы",
+            matchMyStyle = true,
+            messagesChronological = listOf(peerMsg),
+            replyToMessage = null,
+            roughDraftNote = "предложи вторник в 14:00",
+            promptAttachments = listOf(attachment)
+        )
+
+        assertTrue(prompt.contains("boundaries.txt"))
+        assertTrue(prompt.contains("По выходным созвоны не провожу"))
+        assertTrue(prompt.contains("ГЛАВНОЕ НАПРАВЛЕНИЕ / ТЕЗИС ОТ ПОЛЬЗОВАТЕЛЯ"))
+        assertTrue(prompt.contains("предложи вторник в 14:00"))
+    }
+
+    @Test
+    fun documentTextExtractor_stripsHtmlAndRtfCleanly() {
+        val html = "<html><body><h1>Правила</h1><p>Держи <b>границы</b>&nbsp;всегда.</p></body></html>"
+        val plainHtml = DocumentTextExtractor.stripHtml(html)
+        assertTrue(plainHtml.contains("Правила"))
+        assertTrue(plainHtml.contains("Держи границы всегда."))
+
+        val rtf = "{\\rtf1\\ansi Hello world\\par Second line}"
+        val plainRtf = DocumentTextExtractor.stripRtf(rtf)
+        assertTrue(plainRtf.contains("Hello world"))
+        assertTrue(plainRtf.contains("Second line"))
     }
 }

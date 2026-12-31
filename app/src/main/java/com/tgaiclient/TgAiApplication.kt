@@ -4,7 +4,9 @@ import android.app.Application
 import com.tgaiclient.ai.AiClient
 import com.tgaiclient.data.db.AppDatabase
 import com.tgaiclient.data.prefs.SecurePrefs
+import com.tgaiclient.export.SettingsBackupManager
 import com.tgaiclient.sync.ChatSyncManager
+import com.tgaiclient.sync.MessageNotificationHelper
 import com.tgaiclient.tdlib.TdLibManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,10 +32,21 @@ class TgAiApplication : Application() {
         super.onCreate()
         securePrefs = SecurePrefs(this)
         database = AppDatabase.getInstance(this)
+        MessageNotificationHelper.ensureChannel(this)
         appScope.launch {
             val promptDao = database.replyPromptDao()
-            if (promptDao.getPromptCount() == 0) {
+            val restoredFromVault = SettingsBackupManager.restorePromptsFromAutoBackupVaultIfEmpty(
+                context = this@TgAiApplication,
+                securePrefs = securePrefs,
+                replyPromptDao = promptDao
+            )
+            if (!restoredFromVault && promptDao.getPromptCount() == 0) {
                 promptDao.insertPrompts(AppDatabase.DEFAULT_STARTER_PROMPTS)
+                SettingsBackupManager.mirrorPromptsToAutoBackupVault(
+                    context = this@TgAiApplication,
+                    securePrefs = securePrefs,
+                    replyPromptDao = promptDao
+                )
             }
         }
         tdLibManager = TdLibManager(

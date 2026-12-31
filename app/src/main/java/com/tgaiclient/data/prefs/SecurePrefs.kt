@@ -30,7 +30,9 @@ data class AppSettings(
     val openAiApiKey: String = "",
     val openAiBaseUrl: String = DEFAULT_OPENAI_BASE_URL,
     val openAiModel: String = DEFAULT_OPENAI_MODEL,
-    val preferredProvider: AiProvider = AiProvider.GEMINI
+    val preferredProvider: AiProvider = AiProvider.GEMINI,
+    val autoSyncSyncedChats: Boolean = false,
+    val notifyNewSyncedMessages: Boolean = true
 ) {
     val hasTelegramCredentials: Boolean
         get() = apiId > 0 && apiHash.isNotBlank()
@@ -54,7 +56,9 @@ data class PortableSettingsSnapshot(
     val openAiApiKey: String = "",
     val openAiBaseUrl: String = AppSettings.DEFAULT_OPENAI_BASE_URL,
     val openAiModel: String = AppSettings.DEFAULT_OPENAI_MODEL,
-    val preferredProvider: String = AiProvider.GEMINI.name
+    val preferredProvider: String = AiProvider.GEMINI.name,
+    val autoSyncSyncedChats: Boolean = false,
+    val notifyNewSyncedMessages: Boolean = true
 )
 
 class SecurePrefs(context: Context) {
@@ -121,7 +125,9 @@ class SecurePrefs(context: Context) {
             openAiModel = prefs.getString(KEY_OPENAI_MODEL, AppSettings.DEFAULT_OPENAI_MODEL)
                 .orEmpty()
                 .ifBlank { AppSettings.DEFAULT_OPENAI_MODEL },
-            preferredProvider = provider
+            preferredProvider = provider,
+            autoSyncSyncedChats = prefs.getBoolean(KEY_AUTO_SYNC_CHATS, false),
+            notifyNewSyncedMessages = prefs.getBoolean(KEY_NOTIFY_NEW_SYNCED, true)
         )
     }
 
@@ -138,7 +144,19 @@ class SecurePrefs(context: Context) {
             )
             .putString(KEY_OPENAI_MODEL, s.openAiModel.trim().ifBlank { AppSettings.DEFAULT_OPENAI_MODEL })
             .putString(KEY_AI_PROVIDER, s.preferredProvider.name)
+            .putBoolean(KEY_AUTO_SYNC_CHATS, s.autoSyncSyncedChats)
+            .putBoolean(KEY_NOTIFY_NEW_SYNCED, s.notifyNewSyncedMessages)
             .apply()
+    }
+
+    fun setAutoSyncOptions(autoSyncEnabled: Boolean, notifyEnabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_AUTO_SYNC_CHATS, autoSyncEnabled)
+            .putBoolean(KEY_NOTIFY_NEW_SYNCED, notifyEnabled)
+            .apply()
+        val updated = readSettingsFromPrefs()
+        writeAutoBackupVault(updated)
+        _settings.value = updated
     }
 
     fun saveTelegramCredentials(apiId: Int, apiHash: String) {
@@ -203,7 +221,9 @@ class SecurePrefs(context: Context) {
             openAiApiKey = snapshot.openAiApiKey.trim().ifBlank { current.openAiApiKey },
             openAiBaseUrl = snapshot.openAiBaseUrl.trim().trimEnd('/').ifBlank { AppSettings.DEFAULT_OPENAI_BASE_URL },
             openAiModel = snapshot.openAiModel.trim().ifBlank { AppSettings.DEFAULT_OPENAI_MODEL },
-            preferredProvider = provider
+            preferredProvider = provider,
+            autoSyncSyncedChats = snapshot.autoSyncSyncedChats,
+            notifyNewSyncedMessages = snapshot.notifyNewSyncedMessages
         )
         writeSettingsToPrefs(merged)
         writeAutoBackupVault(merged)
@@ -221,8 +241,30 @@ class SecurePrefs(context: Context) {
             openAiApiKey = s.openAiApiKey,
             openAiBaseUrl = s.openAiBaseUrl,
             openAiModel = s.openAiModel,
-            preferredProvider = s.preferredProvider.name
+            preferredProvider = s.preferredProvider.name,
+            autoSyncSyncedChats = s.autoSyncSyncedChats,
+            notifyNewSyncedMessages = s.notifyNewSyncedMessages
         )
+    }
+
+    fun encryptPortableBytes(plain: ByteArray): ByteArray {
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, vaultKeySpec(), GCMParameterSpec(128, iv))
+        return iv + cipher.doFinal(plain)
+    }
+
+    fun decryptPortableBytes(bytes: ByteArray): ByteArray? {
+        return try {
+            if (bytes.size <= 12) return null
+            val iv = bytes.copyOfRange(0, 12)
+            val ciphertext = bytes.copyOfRange(12, bytes.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, vaultKeySpec(), GCMParameterSpec(128, iv))
+            cipher.doFinal(ciphertext)
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun vaultKeySpec(): SecretKeySpec {
@@ -242,14 +284,12 @@ class SecurePrefs(context: Context) {
                 openAiApiKey = s.openAiApiKey,
                 openAiBaseUrl = s.openAiBaseUrl,
                 openAiModel = s.openAiModel,
-                preferredProvider = s.preferredProvider.name
+                preferredProvider = s.preferredProvider.name,
+                autoSyncSyncedChats = s.autoSyncSyncedChats,
+                notifyNewSyncedMessages = s.notifyNewSyncedMessages
             )
             val plain = json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
-            val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, vaultKeySpec(), GCMParameterSpec(128, iv))
-            val encrypted = cipher.doFinal(plain)
-            vaultFile.writeBytes(iv + encrypted)
+            vaultFile.writeBytes(encryptPortableBytes(plain))
         } catch (_: Throwable) {
         }
     }
@@ -257,13 +297,8 @@ class SecurePrefs(context: Context) {
     private fun readAutoBackupVault(): AppSettings? {
         return try {
             if (!vaultFile.exists()) return null
-            val bytes = vaultFile.readBytes()
-            if (bytes.size <= 12) return null
-            val iv = bytes.copyOfRange(0, 12)
-            val ciphertext = bytes.copyOfRange(12, bytes.size)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, vaultKeySpec(), GCMParameterSpec(128, iv))
-            val plain = cipher.doFinal(ciphertext).toString(Charsets.UTF_8)
+            val plainBytes = decryptPortableBytes(vaultFile.readBytes()) ?: return null
+            val plain = plainBytes.toString(Charsets.UTF_8)
             val snap = json.decodeFromString<PortableSettingsSnapshot>(plain)
             val provider = AiProvider.entries.firstOrNull { it.name == snap.preferredProvider } ?: AiProvider.GEMINI
             AppSettings(
@@ -274,7 +309,9 @@ class SecurePrefs(context: Context) {
                 openAiApiKey = snap.openAiApiKey,
                 openAiBaseUrl = snap.openAiBaseUrl.ifBlank { AppSettings.DEFAULT_OPENAI_BASE_URL },
                 openAiModel = snap.openAiModel.ifBlank { AppSettings.DEFAULT_OPENAI_MODEL },
-                preferredProvider = provider
+                preferredProvider = provider,
+                autoSyncSyncedChats = snap.autoSyncSyncedChats,
+                notifyNewSyncedMessages = snap.notifyNewSyncedMessages
             )
         } catch (_: Throwable) {
             null
@@ -292,5 +329,7 @@ class SecurePrefs(context: Context) {
         private const val KEY_OPENAI_BASE_URL = "ai_openai_base_url"
         private const val KEY_OPENAI_MODEL = "ai_openai_model"
         private const val KEY_AI_PROVIDER = "ai_preferred_provider"
+        private const val KEY_AUTO_SYNC_CHATS = "auto_sync_synced_chats"
+        private const val KEY_NOTIFY_NEW_SYNCED = "notify_new_synced_messages"
     }
 }

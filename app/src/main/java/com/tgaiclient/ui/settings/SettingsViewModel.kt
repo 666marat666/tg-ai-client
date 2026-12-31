@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.tgaiclient.TgAiApplication
 import com.tgaiclient.data.prefs.AiProvider
 import com.tgaiclient.export.SettingsBackupManager
+import com.tgaiclient.sync.AutoSyncMonitorService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +65,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun setAutoSyncOptions(autoSyncEnabled: Boolean, notifyEnabled: Boolean) {
+        prefs.setAutoSyncOptions(autoSyncEnabled, notifyEnabled)
+        if (autoSyncEnabled) {
+            AutoSyncMonitorService.start(app)
+        } else {
+            AutoSyncMonitorService.stop(app)
+        }
+    }
+
+    fun pullNewSyncedMessagesNow(onResult: (Int) -> Unit) {
+        viewModelScope.launch {
+            val count = tdLib.syncNewMessagesForPreviouslySyncedChats()
+            refreshStats()
+            onResult(count)
+        }
+    }
+
     fun clearMediaCache() {
         viewModelScope.launch(Dispatchers.IO) {
             app.clearMediaAndExportCache()
@@ -117,12 +135,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     securePrefs = prefs,
                     replyPromptDao = app.database.replyPromptDao()
                 )
-                val promptInfo = if (summary.importedPromptsCount > 0) {
-                    ", промптов: +${summary.importedPromptsCount}"
-                } else {
-                    ""
-                }
-                onSuccess("Ключи восстановлены$promptInfo")
+                val details = buildList {
+                    if (summary.importedPromptsCount > 0) add("промптов: +${summary.importedPromptsCount}")
+                    if (summary.importedAttachmentsCount > 0) add("файлов: +${summary.importedAttachmentsCount}")
+                }.joinToString(", ")
+                onSuccess(if (details.isNotEmpty()) "Восстановлено ($details)" else "Ключи и настройки восстановлены")
             } catch (e: Exception) {
                 onError("Ошибка импорта бэкапа: ${e.message}")
             }

@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.tgaiclient.ai.TranscriptFormatter
 import com.tgaiclient.data.db.MessageEntity
+import com.tgaiclient.data.db.PromptAttachmentEntity
 import com.tgaiclient.data.db.ReplyPromptEntity
 import com.tgaiclient.export.ChatExporter
 import com.tgaiclient.export.ExportFormat
@@ -119,6 +120,7 @@ fun ChatScreen(
     val isSendingMessage by viewModel.isSendingMessage.collectAsState()
     val isDraftingFastReply by viewModel.isDraftingFastReply.collectAsState()
     val replyPrompts by viewModel.replyPrompts.collectAsState()
+    val attachmentsByPrompt by viewModel.attachmentsByPrompt.collectAsState()
     val activeReplyPrompt by viewModel.activeReplyPrompt.collectAsState()
     val replyContextCount by viewModel.replyContextCount.collectAsState()
     val scheduledMessages by viewModel.scheduledMessages.collectAsState()
@@ -240,6 +242,7 @@ fun ChatScreen(
                 isSending = isSendingMessage,
                 isDraftingFastReply = isDraftingFastReply,
                 replyPrompts = replyPrompts,
+                attachmentsByPrompt = attachmentsByPrompt,
                 activePrompt = activeReplyPrompt,
                 contextCount = replyContextCount,
                 scheduledMessages = scheduledMessages,
@@ -430,13 +433,27 @@ fun ChatScreen(
     if (showPromptsSheet) {
         ReplyPromptsBottomSheet(
             prompts = replyPrompts,
+            attachmentsByPrompt = attachmentsByPrompt,
             activePromptId = activeReplyPrompt?.id,
             onDismiss = { showPromptsSheet = false },
             onSelectPrompt = { viewModel.selectPromptForChat(it) },
-            onSavePrompt = { existingId, name, instructions, defaultContext, matchStyle ->
-                viewModel.saveReplyPrompt(existingId, name, instructions, defaultContext, matchStyle)
+            onSavePrompt = { existingId, name, instructions, defaultContext, matchStyle, longTitle, longBody ->
+                viewModel.saveReplyPrompt(
+                    existingId = existingId,
+                    name = name,
+                    instructions = instructions,
+                    defaultContextMessages = defaultContext,
+                    matchMyStyle = matchStyle,
+                    initialLongTextTitle = longTitle,
+                    initialLongTextBody = longBody
+                )
             },
-            onDeletePrompt = { viewModel.deleteReplyPrompt(it) }
+            onDeletePrompt = { viewModel.deleteReplyPrompt(it) },
+            onAttachDocumentFile = { promptId, uri -> viewModel.attachDocumentToPrompt(promptId, uri) },
+            onAttachProlongedText = { promptId, title, body ->
+                viewModel.attachProlongedTextToPrompt(promptId, title, body)
+            },
+            onDeleteAttachment = { viewModel.deleteAttachment(it) }
         )
     }
 }
@@ -449,6 +466,7 @@ private fun MessageComposerBar(
     isSending: Boolean,
     isDraftingFastReply: Boolean,
     replyPrompts: List<ReplyPromptEntity>,
+    attachmentsByPrompt: Map<Long, List<PromptAttachmentEntity>>,
     activePrompt: ReplyPromptEntity?,
     contextCount: Int,
     scheduledMessages: List<ScheduledMessageItem>,
@@ -586,12 +604,13 @@ private fun MessageComposerBar(
 
                 items(replyPrompts, key = { it.id }) { prompt ->
                     val isSelected = prompt.id == activePrompt?.id
+                    val fileCount = attachmentsByPrompt[prompt.id]?.size ?: 0
                     FilterChip(
                         selected = isSelected,
                         onClick = { onSelectPrompt(prompt) },
                         label = {
                             Text(
-                                text = prompt.name,
+                                text = if (fileCount > 0) "${prompt.name} · $fileCount ф." else prompt.name,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -705,8 +724,8 @@ private fun MessageComposerBar(
                     onValueChange = onDraftChanged,
                     placeholder = {
                         Text(
-                            text = activePrompt?.let { "Ответ или тезис (${it.name})..." }
-                                ?: "Написать сообщение...",
+                            text = activePrompt?.let { "Направление для ✨ или сообщение (${it.name})..." }
+                                ?: "Направление для ✨ или сообщение...",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

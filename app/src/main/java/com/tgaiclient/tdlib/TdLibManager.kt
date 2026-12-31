@@ -8,6 +8,8 @@ import com.tgaiclient.data.db.ChatEntity
 import com.tgaiclient.data.db.MessageDao
 import com.tgaiclient.data.db.MessageEntity
 import com.tgaiclient.data.prefs.SecurePrefs
+import com.tgaiclient.sync.AutoSyncMonitorService
+import com.tgaiclient.sync.MessageNotificationHelper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -146,6 +148,14 @@ class TdLibManager(
                 val chat = obj.chat
                 chatTitleCache[chat.id] = chat.title
             }
+            is TdApi.UpdateNewMessage -> {
+                val msg = obj.message
+                if (msg.schedulingState == null && securePrefs.settings.value.autoSyncSyncedChats) {
+                    scope.launch {
+                        handleIncomingAutoSyncMessage(msg)
+                    }
+                }
+            }
             is TdApi.UpdateMessageSendSucceeded -> {
                 val msg = obj.message
                 val oldId = obj.oldMessageId
@@ -212,6 +222,10 @@ class TdLibManager(
                     enableStealthOptions()
                     fetchMe()
                     refreshChats()
+                    if (securePrefs.settings.value.autoSyncSyncedChats) {
+                        AutoSyncMonitorService.start(context)
+                        syncNewMessagesForPreviouslySyncedChats()
+                    }
                 }
             }
 
@@ -539,6 +553,77 @@ class TdLibManager(
     suspend fun cancelScheduledMessage(chatId: Long, messageId: Long) {
         send(TdApi.DeleteMessages(chatId, longArrayOf(messageId), true))
         _scheduledUpdates.tryEmit(chatId)
+    }
+
+    private suspend fun handleIncomingAutoSyncMessage(msg: TdApi.Message) {
+        try {
+            val chat = chatDao.getChat(msg.chatId) ?: return
+            // Only auto-pull into chats that were synced at least once before
+            if (chat.lastSyncedAt == null) return
+
+            val entity = toMessageEntity(msg)
+            messageDao.upsertMessage(entity)
+            chatDao.updateLastSyncedAt(msg.chatId, System.currentTimeMillis())
+
+            if (!entity.isOutgoing && securePrefs.settings.value.notifyNewSyncedMessages) {
+                val preview = entity.text.ifBlank {
+                    entity.mediaType?.let { "[media: $it]" } ?: "Новое сообщение"
+                }
+                MessageNotificationHelper.notifyNewMessage(
+                    context = context,
+                    chatId = chat.id,
+                    chatTitle = chat.title,
+                    senderName = entity.senderName,
+                    previewText = preview
+                )
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Incrementally pulls any missed new messages (id > max_saved_id) across all previously synced chats,
+     * staying 100% stealth (never calls openChat or viewMessages).
+     */
+    suspend fun syncNewMessagesForPreviouslySyncedChats(): Int {
+        if (_authState.value != AuthUiState.Ready) return 0
+        val syncedChats = chatDao.getSyncedChats()
+        if (syncedChats.isEmpty()) return 0
+
+        var totalNew = 0
+        for (chat in syncedChats) {
+            try {
+                val maxSavedId = messageDao.getMaxMessageId(chat.id) ?: continue
+                val recent = getChatHistory(chatId = chat.id, fromMessageId = 0L, limit = 50)
+                val newer = recent.filter { it.id > maxSavedId && it.schedulingState == null }
+                if (newer.isEmpty()) continue
+
+                val entities = newer.map { toMessageEntity(it) }
+                messageDao.upsertMessages(entities)
+                chatDao.updateLastSyncedAt(chat.id, System.currentTimeMillis())
+                totalNew += entities.size
+
+                if (securePrefs.settings.value.notifyNewSyncedMessages) {
+                    val latestIncoming = entities
+                        .filter { !it.isOutgoing }
+                        .maxByOrNull { it.dateEpochSec }
+                    if (latestIncoming != null) {
+                        val preview = latestIncoming.text.ifBlank {
+                            latestIncoming.mediaType?.let { "[media: $it]" } ?: "Новое сообщение"
+                        }
+                        MessageNotificationHelper.notifyNewMessage(
+                            context = context,
+                            chatId = chat.id,
+                            chatTitle = chat.title,
+                            senderName = latestIncoming.senderName,
+                            previewText = preview
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return totalNew
     }
 
     private suspend fun toMessageEntity(msg: TdApi.Message): MessageEntity {

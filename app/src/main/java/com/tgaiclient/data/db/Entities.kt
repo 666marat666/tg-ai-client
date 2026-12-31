@@ -73,3 +73,18 @@ data class ChatReplyPrefsEntity(
     val activePromptId: Long?,
     val contextMessageCount: Int = 50
 )
+
+@Entity(
+    tableName = "prompt_attachments",
+    indices = [Index(value = ["promptId"])]
+)
+data class PromptAttachmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val promptId: Long,
+    val fileName: String,
+    val mimeType: String,
+    val extractedText: String,
+    val localFilePath: String?,
+    val sizeBytes: Long,
+    val createdAt: Long = System.currentTimeMillis()
+)

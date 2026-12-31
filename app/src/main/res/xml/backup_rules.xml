@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <include domain="file" path="tg_ai_autobackup_vault.bin" />
+    <include domain="file" path="tg_ai_prompts_vault.bin" />
 </full-backup-content>

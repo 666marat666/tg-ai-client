@@ -37,6 +37,9 @@ interface ChatDao {
     @Query("UPDATE chats SET lastSyncedAt = :timestampMs WHERE id = :chatId")
     suspend fun updateLastSyncedAt(chatId: Long, timestampMs: Long)
 
+    @Query("SELECT * FROM chats WHERE lastSyncedAt IS NOT NULL")
+    suspend fun getSyncedChats(): List<ChatEntity>
+
     @Query("DELETE FROM chats")
     suspend fun deleteAllChats()
 }
@@ -130,4 +133,28 @@ interface ReplyPromptDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChatReplyPrefs(prefs: ChatReplyPrefsEntity)
+
+    @Query("SELECT * FROM prompt_attachments ORDER BY id ASC")
+    fun observeAllAttachments(): Flow<List<PromptAttachmentEntity>>
+
+    @Query("SELECT * FROM prompt_attachments WHERE promptId = :promptId ORDER BY id ASC")
+    fun observeAttachmentsForPrompt(promptId: Long): Flow<List<PromptAttachmentEntity>>
+
+    @Query("SELECT * FROM prompt_attachments WHERE promptId = :promptId ORDER BY id ASC")
+    suspend fun getAttachmentsForPrompt(promptId: Long): List<PromptAttachmentEntity>
+
+    @Query("SELECT * FROM prompt_attachments ORDER BY id ASC")
+    suspend fun getAllAttachments(): List<PromptAttachmentEntity>
+
+    @Query("SELECT * FROM reply_prompts ORDER BY id ASC")
+    suspend fun getAllPromptsList(): List<ReplyPromptEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAttachment(attachment: PromptAttachmentEntity): Long
+
+    @Query("DELETE FROM prompt_attachments WHERE id = :attachmentId")
+    suspend fun deleteAttachment(attachmentId: Long)
+
+    @Query("DELETE FROM prompt_attachments WHERE promptId = :promptId")
+    suspend fun deleteAttachmentsForPrompt(promptId: Long)
 }

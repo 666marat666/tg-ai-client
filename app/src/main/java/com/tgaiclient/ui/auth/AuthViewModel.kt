@@ -98,12 +98,11 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 if (summary.settings.hasTelegramCredentials) {
                     tdLib.ensureStarted()
                 }
-                val promptInfo = if (summary.importedPromptsCount > 0) {
-                    ", промптов: +${summary.importedPromptsCount}"
-                } else {
-                    ""
-                }
-                onSuccess("Ключи восстановлены$promptInfo")
+                val details = buildList {
+                    if (summary.importedPromptsCount > 0) add("промптов: +${summary.importedPromptsCount}")
+                    if (summary.importedAttachmentsCount > 0) add("файлов: +${summary.importedAttachmentsCount}")
+                }.joinToString(", ")
+                onSuccess(if (details.isNotEmpty()) "Ключи восстановлены ($details)" else "Ключи восстановлены")
             } catch (e: Exception) {
                 onError("Не удалось прочитать бэкап: ${e.message}")
             }

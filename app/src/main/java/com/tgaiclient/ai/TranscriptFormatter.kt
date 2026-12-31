@@ -1,6 +1,7 @@
 package com.tgaiclient.ai
 
 import com.tgaiclient.data.db.MessageEntity
+import com.tgaiclient.data.db.PromptAttachmentEntity
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -95,7 +96,8 @@ object TranscriptFormatter {
         matchMyStyle: Boolean,
         messagesChronological: List<MessageEntity>,
         replyToMessage: MessageEntity?,
-        roughDraftNote: String?
+        roughDraftNote: String?,
+        promptAttachments: List<PromptAttachmentEntity> = emptyList()
     ): String {
         val trailingOwnCount = messagesChronological
             .asReversed()
@@ -108,8 +110,25 @@ object TranscriptFormatter {
         return buildString {
             appendLine("Напиши ОДНО исходящее сообщение от лица «Я (ВЛАДЕЛЕЦ АККАУНТА)» для отправки СОБЕСЕДНИКУ.")
             appendLine()
-            appendLine("Моя цель и правила для этого собеседника:")
+            appendLine("Моя цель и правила для этого собеседника (кастомный промпт):")
             appendLine(customInstructions.trim())
+
+            if (promptAttachments.isNotEmpty()) {
+                appendLine()
+                appendLine("=== ПРИКРЕПЛЁННЫЕ ФАЙЛЫ И СПРАВОЧНЫЕ МАТЕРИАЛЫ К ПРОМПТУ ===")
+                var remainingChars = 120_000
+                for (att in promptAttachments) {
+                    if (remainingChars <= 200) break
+                    val chunk = att.extractedText.trim().take(remainingChars)
+                    if (chunk.isNotEmpty()) {
+                        appendLine("--- Файл: ${att.fileName} ---")
+                        appendLine(chunk)
+                        appendLine("--- Конец файла: ${att.fileName} ---")
+                        remainingChars -= chunk.length
+                    }
+                }
+                appendLine("Обязательно учитывай факты, правила, условия и формулировки из прикреплённых файлов выше, если они релевантны диалогу.")
+            }
 
             if (matchMyStyle) {
                 appendLine()
@@ -139,8 +158,9 @@ object TranscriptFormatter {
             val note = roughDraftNote?.trim().orEmpty()
             if (note.isNotEmpty()) {
                 appendLine()
-                appendLine("Мой черновой тезис / направление моего ответа (перефразируй от моего лица с учётом цели и стиля):")
+                appendLine("ГЛАВНОЕ НАПРАВЛЕНИЕ / ТЕЗИС ОТ ПОЛЬЗОВАТЕЛЯ (ОБЯЗАТЕЛЬНО РЕАЛИЗУЙ ЭТУ МЫСЛЬ В ОТВЕТЕ):")
                 appendLine(note)
+                appendLine("Объедини это направление + правила кастомного промпта + прикреплённые файлы + контекст истории переписки, и сформулируй естественный готовый ответ от моего лица («Я»).")
             }
 
             appendLine()

@@ -2,6 +2,7 @@ package com.tgaiclient.ui.chat
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -13,10 +14,13 @@ import com.tgaiclient.data.db.ChatEntity
 import com.tgaiclient.data.db.ChatReplyPrefsEntity
 import com.tgaiclient.data.db.FtsQuerySanitizer
 import com.tgaiclient.data.db.MessageEntity
+import com.tgaiclient.data.db.PromptAttachmentEntity
 import com.tgaiclient.data.db.ReplyPromptEntity
 import com.tgaiclient.data.prefs.AiProvider
 import com.tgaiclient.export.ChatExporter
+import com.tgaiclient.export.DocumentTextExtractor
 import com.tgaiclient.export.ExportFormat
+import com.tgaiclient.export.SettingsBackupManager
 import com.tgaiclient.sync.ChatSyncForegroundService
 import com.tgaiclient.sync.SyncProgress
 import com.tgaiclient.sync.SyncRequest
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -102,6 +107,11 @@ class ChatViewModel(
 
     val replyPrompts: StateFlow<List<ReplyPromptEntity>> = replyPromptDao.observeAllPrompts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val attachmentsByPrompt: StateFlow<Map<Long, List<PromptAttachmentEntity>>> =
+        replyPromptDao.observeAllAttachments()
+            .map { list -> list.groupBy { it.promptId } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     private val chatReplyPrefs: StateFlow<ChatReplyPrefsEntity?> =
         replyPromptDao.observeChatReplyPrefs(chatId)
@@ -182,7 +192,9 @@ class ChatViewModel(
         name: String,
         instructions: String,
         defaultContextMessages: Int,
-        matchMyStyle: Boolean
+        matchMyStyle: Boolean,
+        initialLongTextTitle: String? = null,
+        initialLongTextBody: String? = null
     ) {
         viewModelScope.launch {
             val savedId = replyPromptDao.upsertPrompt(
@@ -195,6 +207,19 @@ class ChatViewModel(
                 )
             )
             val targetId = existingId ?: savedId
+            if (!initialLongTextBody.isNullOrBlank()) {
+                try {
+                    val att = DocumentTextExtractor.createTextAttachment(
+                        context = app,
+                        promptId = targetId,
+                        title = initialLongTextTitle ?: name,
+                        content = initialLongTextBody
+                    )
+                    replyPromptDao.insertAttachment(att)
+                } catch (e: Exception) {
+                    _uiNotice.tryEmit("Промпт сохранён, но ошибка текста: ${e.message}")
+                }
+            }
             replyPromptDao.upsertChatReplyPrefs(
                 ChatReplyPrefsEntity(
                     chatId = chatId,
@@ -202,12 +227,61 @@ class ChatViewModel(
                     contextMessageCount = defaultContextMessages.coerceIn(5, 2000)
                 )
             )
+            SettingsBackupManager.mirrorPromptsToAutoBackupVault(app, app.securePrefs, replyPromptDao)
         }
     }
 
     fun deleteReplyPrompt(promptId: Long) {
         viewModelScope.launch {
+            val attachments = replyPromptDao.getAttachmentsForPrompt(promptId)
+            attachments.forEach { att -> att.localFilePath?.let { File(it).delete() } }
+            replyPromptDao.deleteAttachmentsForPrompt(promptId)
             replyPromptDao.deletePrompt(promptId)
+            SettingsBackupManager.mirrorPromptsToAutoBackupVault(app, app.securePrefs, replyPromptDao)
+        }
+    }
+
+    fun attachDocumentToPrompt(promptId: Long, uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val attachment = DocumentTextExtractor.importDocumentAsAttachment(
+                    context = app,
+                    promptId = promptId,
+                    uri = uri
+                )
+                replyPromptDao.insertAttachment(attachment)
+                SettingsBackupManager.mirrorPromptsToAutoBackupVault(app, app.securePrefs, replyPromptDao)
+                _uiNotice.tryEmit("Файл «${attachment.fileName}» прикреплён (${attachment.extractedText.length} симв.)")
+            } catch (e: Exception) {
+                _uiNotice.tryEmit(e.message ?: "Не удалось прикрепить файл")
+            }
+        }
+    }
+
+    fun attachProlongedTextToPrompt(promptId: Long, title: String, content: String) {
+        viewModelScope.launch {
+            try {
+                val attachment = DocumentTextExtractor.createTextAttachment(
+                    context = app,
+                    promptId = promptId,
+                    title = title,
+                    content = content
+                )
+                replyPromptDao.insertAttachment(attachment)
+                SettingsBackupManager.mirrorPromptsToAutoBackupVault(app, app.securePrefs, replyPromptDao)
+                _uiNotice.tryEmit("Текст сохранён как «${attachment.fileName}»")
+            } catch (e: Exception) {
+                _uiNotice.tryEmit(e.message ?: "Не удалось сохранить текст")
+            }
+        }
+    }
+
+    fun deleteAttachment(attachment: PromptAttachmentEntity) {
+        viewModelScope.launch {
+            attachment.localFilePath?.let { File(it).delete() }
+            replyPromptDao.deleteAttachment(attachment.id)
+            SettingsBackupManager.mirrorPromptsToAutoBackupVault(app, app.securePrefs, replyPromptDao)
+            _uiNotice.tryEmit("Файл «${attachment.fileName}» удалён")
         }
     }
 
@@ -246,13 +320,15 @@ class ChatViewModel(
             val instructions = activePrompt?.instructions
                 ?: "Напиши естественный, уместный ответ от моего лица на последние сообщения."
             val matchStyle = activePrompt?.matchMyStyle ?: true
+            val promptFiles = activePrompt?.id?.let { replyPromptDao.getAttachmentsForPrompt(it) }.orEmpty()
 
             val fullPrompt = TranscriptFormatter.buildFastReplyPrompt(
                 customInstructions = instructions,
                 matchMyStyle = matchStyle,
                 messagesChronological = chronological,
                 replyToMessage = _replyToMessage.value,
-                roughDraftNote = _draftText.value.takeIf { it.isNotBlank() }
+                roughDraftNote = _draftText.value.takeIf { it.isNotBlank() },
+                promptAttachments = promptFiles
             )
 
             _isDraftingFastReply.value = true

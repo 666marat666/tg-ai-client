@@ -1,5 +1,8 @@
 package com.tgaiclient.ui.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -39,11 +43,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.tgaiclient.BuildConfig
 import com.tgaiclient.data.prefs.AiProvider
 import com.tgaiclient.ui.theme.BgDark
@@ -104,6 +110,24 @@ fun SettingsScreen(
             )
         }
     }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* user decided notification permission */ }
+
+    fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    var isCheckingNewNow by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -240,6 +264,97 @@ fun SettingsScreen(
                 }
             }
 
+            // Auto-Sync & Notifications Card
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Авто-подгрузка синхронизированных чатов",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Автоматически сохраняет новые сообщения в локальную БД для чатов, которые вы ранее синхронизировали, и присылает уведомление (режим невидимки сохраняется — статус «прочитано» не отправляется).",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Авто-подгрузка новых сообщений", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Фоновый мониторинг ранее синхронизированных чатов",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.autoSyncSyncedChats,
+                            onCheckedChange = { enabled ->
+                                if (enabled) ensureNotificationPermission()
+                                viewModel.setAutoSyncOptions(
+                                    autoSyncEnabled = enabled,
+                                    notifyEnabled = settings.notifyNewSyncedMessages
+                                )
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Уведомления о новых сообщениях", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Показывать push-уведомление при приходе нового сообщения",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.notifyNewSyncedMessages,
+                            enabled = settings.autoSyncSyncedChats,
+                            onCheckedChange = { notify ->
+                                if (notify) ensureNotificationPermission()
+                                viewModel.setAutoSyncOptions(
+                                    autoSyncEnabled = settings.autoSyncSyncedChats,
+                                    notifyEnabled = notify
+                                )
+                            }
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            isCheckingNewNow = true
+                            viewModel.pullNewSyncedMessagesNow { count ->
+                                isCheckingNewNow = false
+                                val msg = if (count > 0) {
+                                    "Загружено новых сообщений: $count"
+                                } else {
+                                    "Новых сообщений в синхронизированных чатах нет"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        enabled = !isCheckingNewNow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isCheckingNewNow) "Проверяю..." else "Проверить новые сообщения сейчас")
+                    }
+                }
+            }
+
             // Backup & Restore Keys Card
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
@@ -249,9 +364,9 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Резервная копия ключей и промптов", style = MaterialTheme.typography.titleMedium)
+                    Text("Резервная копия ключей, промптов и файлов", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Ключи автоматически участвуют в Android Auto Backup, но при полном удалении приложения без Google Backup удобно сохранить файл на телефон и восстановить его за 1 тап.",
+                        text = "Ключи, кастомные промпты и прикреплённые файлы автоматически включены в Android Auto Backup. Также вы можете сохранить резервный файл вручную и восстановить его за 1 тап после чистой переустановки.",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary
                     )

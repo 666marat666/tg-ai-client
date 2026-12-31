@@ -91,6 +91,28 @@ object TranscriptFormatter {
         }
     }
 
+    fun formatAttachmentsContext(
+        promptAttachments: List<PromptAttachmentEntity>,
+        maxTotalChars: Int = 120_000
+    ): String {
+        if (promptAttachments.isEmpty()) return ""
+        return buildString {
+            appendLine("=== ПРИКРЕПЛЁННЫЕ ФАЙЛЫ И СПРАВОЧНЫЕ МАТЕРИАЛЫ ===")
+            var remainingChars = maxTotalChars
+            for (att in promptAttachments) {
+                if (remainingChars <= 200) break
+                val chunk = att.extractedText.trim().take(remainingChars)
+                if (chunk.isNotEmpty()) {
+                    appendLine("--- Файл: ${att.fileName} ---")
+                    appendLine(chunk)
+                    appendLine("--- Конец файла: ${att.fileName} ---")
+                    remainingChars -= chunk.length
+                }
+            }
+            append("Учитывай факты, правила, условия и формулировки из прикреплённых файлов выше, если они релевантны задаче.")
+        }
+    }
+
     fun buildFastReplyPrompt(
         customInstructions: String,
         matchMyStyle: Boolean,
@@ -113,21 +135,10 @@ object TranscriptFormatter {
             appendLine("Моя цель и правила для этого собеседника (кастомный промпт):")
             appendLine(customInstructions.trim())
 
-            if (promptAttachments.isNotEmpty()) {
+            val attachmentsBlock = formatAttachmentsContext(promptAttachments)
+            if (attachmentsBlock.isNotEmpty()) {
                 appendLine()
-                appendLine("=== ПРИКРЕПЛЁННЫЕ ФАЙЛЫ И СПРАВОЧНЫЕ МАТЕРИАЛЫ К ПРОМПТУ ===")
-                var remainingChars = 120_000
-                for (att in promptAttachments) {
-                    if (remainingChars <= 200) break
-                    val chunk = att.extractedText.trim().take(remainingChars)
-                    if (chunk.isNotEmpty()) {
-                        appendLine("--- Файл: ${att.fileName} ---")
-                        appendLine(chunk)
-                        appendLine("--- Конец файла: ${att.fileName} ---")
-                        remainingChars -= chunk.length
-                    }
-                }
-                appendLine("Обязательно учитывай факты, правила, условия и формулировки из прикреплённых файлов выше, если они релевантны диалогу.")
+                appendLine(attachmentsBlock)
             }
 
             if (matchMyStyle) {

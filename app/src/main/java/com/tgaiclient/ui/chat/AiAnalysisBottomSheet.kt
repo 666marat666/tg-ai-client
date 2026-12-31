@@ -55,11 +55,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.tgaiclient.ai.AiPromptPreset
+import com.tgaiclient.data.db.PromptAttachmentEntity
+import com.tgaiclient.data.db.ReplyPromptEntity
 import com.tgaiclient.data.prefs.AiProvider
 import com.tgaiclient.data.prefs.AppSettings
 import com.tgaiclient.ui.components.MarkdownText
 import com.tgaiclient.ui.theme.AccentPurple
 import com.tgaiclient.ui.theme.DangerRed
+import com.tgaiclient.ui.theme.StealthGreen
 import com.tgaiclient.ui.theme.SurfaceVariantDark
 import com.tgaiclient.ui.theme.TextSecondary
 
@@ -69,6 +72,9 @@ fun AiAnalysisBottomSheet(
     settings: AppSettings,
     indexedCount: Int,
     attachableMediaCount: Int,
+    prompts: List<ReplyPromptEntity>,
+    attachmentsByPrompt: Map<Long, List<PromptAttachmentEntity>>,
+    activePromptId: Long?,
     aiState: AiPanelState,
     onDismiss: () -> Unit,
     onUseAsDraft: (String) -> Unit,
@@ -79,7 +85,8 @@ fun AiAnalysisBottomSheet(
         openAiBaseUrl: String,
         messageLimit: Int,
         prompt: String,
-        attachGeminiMedia: Boolean
+        attachGeminiMedia: Boolean,
+        selectedAttachmentIds: Set<Long>
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -102,6 +109,15 @@ fun AiAnalysisBottomSheet(
     var promptInput by rememberSaveable { mutableStateOf(AiPromptPreset.SUMMARY.prompt) }
     var selectedPreset by rememberSaveable { mutableStateOf<String?>(AiPromptPreset.SUMMARY.name) }
     var attachGeminiMedia by rememberSaveable { mutableStateOf(false) }
+
+    val allAttachments = remember(prompts, attachmentsByPrompt) {
+        val promptNames = prompts.associate { it.id to it.name }
+        attachmentsByPrompt.entries.flatMap { (promptId, files) ->
+            val pName = promptNames[promptId] ?: "Промпт #$promptId"
+            files.map { att -> att to pName }
+        }
+    }
+    var selectedDocIds by rememberSaveable { mutableStateOf(emptyList<Long>()) }
 
     // Keep defaults synced if user entered them in Settings
     LaunchedEffect(settings) {
@@ -245,6 +261,82 @@ fun AiAnalysisBottomSheet(
                 }
             }
 
+            if (allAttachments.isNotEmpty()) {
+                val activePromptFileIds = remember(attachmentsByPrompt, activePromptId) {
+                    attachmentsByPrompt[activePromptId].orEmpty().map { it.id }
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Добавить файлы промптов в контекст (${selectedDocIds.size}/${allAttachments.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = StealthGreen
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (activePromptFileIds.isNotEmpty()) {
+                                FilterChip(
+                                    selected = selectedDocIds.toSet() == activePromptFileIds.toSet(),
+                                    onClick = { selectedDocIds = activePromptFileIds },
+                                    label = { Text("Активный промпт (${activePromptFileIds.size})") }
+                                )
+                            }
+                            FilterChip(
+                                selected = selectedDocIds.size == allAttachments.size,
+                                onClick = { selectedDocIds = allAttachments.map { it.first.id } },
+                                label = { Text("Все") }
+                            )
+                            if (selectedDocIds.isNotEmpty()) {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { selectedDocIds = emptyList() },
+                                    label = { Text("Снять все") }
+                                )
+                            }
+                        }
+                        allAttachments.forEach { (att, promptName) ->
+                            val isChecked = att.id in selectedDocIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        selectedDocIds = if (checked) {
+                                            (selectedDocIds + att.id).distinct()
+                                        } else {
+                                            selectedDocIds.filterNot { it == att.id }
+                                        }
+                                    }
+                                )
+                                Column(modifier = Modifier.padding(start = 4.dp)) {
+                                    Text(
+                                        text = att.fileName,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    val charsLabel = if (att.extractedText.length >= 1000) {
+                                        "${att.extractedText.length / 1000}k симв."
+                                    } else {
+                                        "${att.extractedText.length} симв."
+                                    }
+                                    Text(
+                                        text = "$promptName · $charsLabel",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Quick Prompt Presets
             Text(
                 text = "Быстрые пресеты",
@@ -291,7 +383,8 @@ fun AiAnalysisBottomSheet(
                         openAiBaseUrl,
                         limit,
                         promptInput,
-                        attachGeminiMedia
+                        attachGeminiMedia,
+                        selectedDocIds.toSet()
                     )
                 },
                 enabled = !aiState.isLoading && indexedCount > 0,
@@ -340,9 +433,13 @@ fun AiAnalysisBottomSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val metaParts = buildList {
+                                if (aiState.attachedDocsCount > 0) add("файлов: ${aiState.attachedDocsCount}")
+                                if (aiState.attachedMediaCount > 0) add("медиа: ${aiState.attachedMediaCount}")
+                            }.joinToString(", ")
                             Text(
-                                text = if (aiState.attachedMediaCount > 0) {
-                                    "Ответ AI (вложений: ${aiState.attachedMediaCount})"
+                                text = if (metaParts.isNotEmpty()) {
+                                    "Ответ AI ($metaParts)"
                                 } else {
                                     "Ответ AI"
                                 },

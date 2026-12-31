@@ -414,10 +414,13 @@ fun ChatScreen(
             settings = settings,
             indexedCount = indexedCount,
             attachableMediaCount = viewModel.countAttachableGeminiMedia(),
+            prompts = replyPrompts,
+            attachmentsByPrompt = attachmentsByPrompt,
+            activePromptId = activeReplyPrompt?.id,
             aiState = aiState,
             onDismiss = { showAiSheet = false },
             onUseAsDraft = { draft -> viewModel.applyAiDraft(draft) },
-            onAnalyze = { provider, apiKey, model, baseUrl, limit, prompt, attachMedia ->
+            onAnalyze = { provider, apiKey, model, baseUrl, limit, prompt, attachMedia, selectedDocIds ->
                 viewModel.runAiAnalysis(
                     provider = provider,
                     apiKey = apiKey,
@@ -425,7 +428,8 @@ fun ChatScreen(
                     openAiBaseUrl = baseUrl,
                     messageLimit = limit,
                     prompt = prompt,
-                    attachGeminiMedia = attachMedia
+                    attachGeminiMedia = attachMedia,
+                    selectedAttachmentIds = selectedDocIds
                 )
             }
         )

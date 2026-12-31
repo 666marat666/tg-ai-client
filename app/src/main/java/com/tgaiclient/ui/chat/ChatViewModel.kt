@@ -44,6 +44,7 @@ data class AiPanelState(
     val isLoading: Boolean = false,
     val responseText: String? = null,
     val attachedMediaCount: Int = 0,
+    val attachedDocsCount: Int = 0,
     val error: String? = null
 )
 
@@ -447,7 +448,8 @@ class ChatViewModel(
         openAiBaseUrl: String,
         messageLimit: Int,
         prompt: String,
-        attachGeminiMedia: Boolean
+        attachGeminiMedia: Boolean,
+        selectedAttachmentIds: Set<Long> = emptySet()
     ) {
         viewModelScope.launch {
             _aiState.value = AiPanelState(isLoading = true)
@@ -456,13 +458,26 @@ class ChatViewModel(
                 val latestDesc = messageDao.getLatestMessages(chatId, safeLimit)
                 val chronological = latestDesc.asReversed()
                 val chatTitle = chat.value?.title ?: "Чат #$chatId"
+
+                val selectedDocs = if (selectedAttachmentIds.isNotEmpty()) {
+                    replyPromptDao.getAllAttachments().filter { it.id in selectedAttachmentIds }
+                } else {
+                    emptyList()
+                }
+                val docsBlock = TranscriptFormatter.formatAttachmentsContext(selectedDocs)
+                val effectivePrompt = if (docsBlock.isNotEmpty()) {
+                    "$prompt\n\n$docsBlock"
+                } else {
+                    prompt
+                }
+
                 val result = aiClient.analyze(
                     AiAnalysisRequest(
                         provider = provider,
                         apiKey = apiKey,
                         model = model,
                         openAiBaseUrl = openAiBaseUrl,
-                        userPrompt = prompt,
+                        userPrompt = effectivePrompt,
                         chatTitle = chatTitle,
                         messagesChronological = chronological,
                         attachGeminiMedia = attachGeminiMedia && provider == AiProvider.GEMINI
@@ -471,7 +486,8 @@ class ChatViewModel(
                 _aiState.value = AiPanelState(
                     isLoading = false,
                     responseText = result.responseText,
-                    attachedMediaCount = result.attachedMediaCount
+                    attachedMediaCount = result.attachedMediaCount,
+                    attachedDocsCount = selectedDocs.size
                 )
             } catch (e: Exception) {
                 _aiState.value = AiPanelState(

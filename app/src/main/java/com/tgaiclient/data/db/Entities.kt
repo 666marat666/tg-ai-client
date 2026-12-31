@@ -71,7 +71,18 @@ data class ReplyPromptEntity(
 data class ChatReplyPrefsEntity(
     @PrimaryKey val chatId: Long,
     val activePromptId: Long?,
-    val contextMessageCount: Int = 50
+    val contextMessageCount: Int = 50,
+    val guardScheduledReplies: Boolean = true,
+    val rescuedDraftText: String? = null
+)
+
+@Entity(tableName = "contact_dossiers")
+data class ContactDossierEntity(
+    @PrimaryKey val chatId: Long,
+    val markdownContent: String,
+    val lastAnalyzedMsgId: Long? = null,
+    val autoIncludeInContext: Boolean = true,
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(

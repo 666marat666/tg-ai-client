@@ -5,8 +5,10 @@ import android.os.Build
 import com.tgaiclient.BuildConfig
 import com.tgaiclient.data.db.ChatDao
 import com.tgaiclient.data.db.ChatEntity
+import com.tgaiclient.data.db.ChatReplyPrefsEntity
 import com.tgaiclient.data.db.MessageDao
 import com.tgaiclient.data.db.MessageEntity
+import com.tgaiclient.data.db.ReplyPromptDao
 import com.tgaiclient.data.prefs.SecurePrefs
 import com.tgaiclient.sync.AutoSyncMonitorService
 import com.tgaiclient.sync.MessageNotificationHelper
@@ -60,7 +62,8 @@ class TdLibManager(
     private val context: Context,
     private val securePrefs: SecurePrefs,
     private val chatDao: ChatDao,
-    private val messageDao: MessageDao
+    private val messageDao: MessageDao,
+    private val replyPromptDao: ReplyPromptDao
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -93,6 +96,9 @@ class TdLibManager(
 
     private val _scheduledUpdates = MutableSharedFlow<Long>(extraBufferCapacity = 16)
     val scheduledUpdates: SharedFlow<Long> = _scheduledUpdates.asSharedFlow()
+
+    private val _guardCancelledDrafts = MutableSharedFlow<Pair<Long, String>>(extraBufferCapacity = 16)
+    val guardCancelledDrafts: SharedFlow<Pair<Long, String>> = _guardCancelledDrafts.asSharedFlow()
 
     private val userNameCache = ConcurrentHashMap<Long, String>()
     private val chatTitleCache = ConcurrentHashMap<Long, String>()
@@ -150,9 +156,14 @@ class TdLibManager(
             }
             is TdApi.UpdateNewMessage -> {
                 val msg = obj.message
-                if (msg.schedulingState == null && securePrefs.settings.value.autoSyncSyncedChats) {
+                if (msg.schedulingState == null) {
                     scope.launch {
-                        handleIncomingAutoSyncMessage(msg)
+                        if (!isMessageOutgoing(msg)) {
+                            checkAndTriggerScheduledGuard(msg.chatId)
+                        }
+                        if (securePrefs.settings.value.autoSyncSyncedChats) {
+                            handleIncomingAutoSyncMessage(msg)
+                        }
                     }
                 }
             }
@@ -555,6 +566,89 @@ class TdLibManager(
         _scheduledUpdates.tryEmit(chatId)
     }
 
+    /**
+     * Guard Mode Kill-Switch: if the peer sends a new message while we have pending scheduled replies,
+     * cancel the scheduled replies on Telegram servers and return their text to the chat's draft box.
+     */
+    private suspend fun checkAndTriggerScheduledGuard(chatId: Long) {
+        try {
+            val prefs = replyPromptDao.getChatReplyPrefs(chatId)
+            val guardEnabled = prefs?.guardScheduledReplies ?: true
+            if (!guardEnabled) return
+
+            val pending = getScheduledMessages(chatId)
+            if (pending.isEmpty()) return
+
+            val ids = pending.map { it.id }.toLongArray()
+            send(TdApi.DeleteMessages(chatId, ids, true))
+            val rescuedText = pending.joinToString("\n") { it.text }.trim()
+
+            val updatedPrefs = (prefs ?: ChatReplyPrefsEntity(chatId = chatId, activePromptId = null))
+                .copy(rescuedDraftText = rescuedText)
+            replyPromptDao.upsertChatReplyPrefs(updatedPrefs)
+
+            _scheduledUpdates.tryEmit(chatId)
+            _guardCancelledDrafts.tryEmit(chatId to rescuedText)
+
+            val chatTitle = chatDao.getChat(chatId)?.title
+                ?: chatTitleCache[chatId]
+                ?: "Чат #$chatId"
+            MessageNotificationHelper.notifyGuardedScheduleCancelled(
+                context = context,
+                chatId = chatId,
+                chatTitle = chatTitle,
+                rescuedDraft = rescuedText
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Passively downloads media for a SINGLE message on demand (without syncing all chat media and
+     * without calling OpenChat, ViewMessages, or OpenMessageContent).
+     */
+    suspend fun downloadSingleMessageMedia(chatId: Long, messageId: Long): String {
+        val existingMsg = messageDao.getMessage(chatId, messageId)
+        val existingPath = existingMsg?.mediaLocalPath
+        if (!existingPath.isNullOrBlank()) {
+            val f = File(existingPath)
+            if (f.exists() && f.length() > 0L) return f.absolutePath
+        }
+
+        val tdMsg = try {
+            send(TdApi.GetMessage(chatId, messageId))
+        } catch (_: Throwable) {
+            getChatHistory(chatId = chatId, fromMessageId = messageId, limit = 1)
+                .firstOrNull { it.id == messageId }
+                ?: throw IllegalStateException("Не удалось найти сообщение в Telegram для загрузки медиа")
+        }
+
+        val extracted = MessageMapper.extractContent(tdMsg.content)
+        val tdFile = extracted.tdFile
+            ?: throw IllegalArgumentException("В этом сообщении нет загружаемого медиафайла")
+
+        val downloadedSrc = downloadFileToLocal(tdFile)
+            ?: throw IllegalStateException("Не удалось скачать медиафайл (возможно, превышен лимит 50 МБ или нет сети)")
+
+        val srcFile = File(downloadedSrc)
+        if (!srcFile.exists() || srcFile.length() <= 0L) {
+            throw IllegalStateException("Скачанный файл пуст")
+        }
+
+        val mediaChatDir = File(context.filesDir, "media/$chatId").apply { mkdirs() }
+        val ext = extracted.fileExtension.ifBlank { "bin" }
+        val destFile = File(mediaChatDir, "msg_${messageId}.$ext")
+        val finalPath = try {
+            srcFile.copyTo(destFile, overwrite = true)
+            destFile.absolutePath
+        } catch (_: Throwable) {
+            srcFile.absolutePath
+        }
+
+        messageDao.updateMessageMediaPath(chatId, messageId, finalPath)
+        return finalPath
+    }
+
     private suspend fun handleIncomingAutoSyncMessage(msg: TdApi.Message) {
         try {
             val chat = chatDao.getChat(msg.chatId) ?: return
@@ -602,6 +696,10 @@ class TdLibManager(
                 messageDao.upsertMessages(entities)
                 chatDao.updateLastSyncedAt(chat.id, System.currentTimeMillis())
                 totalNew += entities.size
+
+                if (entities.any { !it.isOutgoing }) {
+                    checkAndTriggerScheduledGuard(chat.id)
+                }
 
                 if (securePrefs.settings.value.notifyNewSyncedMessages) {
                     val latestIncoming = entities

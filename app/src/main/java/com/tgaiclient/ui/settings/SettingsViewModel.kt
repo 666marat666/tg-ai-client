@@ -25,6 +25,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val prefs = app.securePrefs
     private val messageDao = app.database.messageDao()
     private val tdLib = app.tdLibManager
+    val aiClient = app.aiClient
 
     val settings = prefs.settings
 
@@ -123,6 +124,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     replyPromptDao = app.database.replyPromptDao(),
                     chatDao = app.database.chatDao(),
                     messageDao = messageDao,
+                    dossierDao = app.database.contactDossierDao(),
                     includeChatMedia = includeChatMedia
                 )
                 withContext(Dispatchers.Main) {
@@ -153,13 +155,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     securePrefs = prefs,
                     replyPromptDao = app.database.replyPromptDao(),
                     chatDao = app.database.chatDao(),
-                    messageDao = messageDao
+                    messageDao = messageDao,
+                    dossierDao = app.database.contactDossierDao()
                 )
                 refreshStats()
                 val details = buildList {
                     if (summary.importedPromptsCount > 0) add("промптов: +${summary.importedPromptsCount}")
                     if (summary.updatedPromptsCount > 0) add("обновлено: ${summary.updatedPromptsCount}")
                     if (summary.importedAttachmentsCount > 0) add("документов: +${summary.importedAttachmentsCount}")
+                    if (summary.importedDossiersCount > 0) add("досье: ${summary.importedDossiersCount}")
                     if (summary.importedChatsCount > 0) add("чатов: ${summary.importedChatsCount}")
                     if (summary.importedMessagesCount > 0) add("сообщ.: ${summary.importedMessagesCount}")
                 }.joinToString(", ")

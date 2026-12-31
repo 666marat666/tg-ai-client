@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
@@ -39,6 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,12 +56,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.tgaiclient.ai.AiClient
 import com.tgaiclient.ai.AiPromptPreset
 import com.tgaiclient.data.db.PromptAttachmentEntity
 import com.tgaiclient.data.db.ReplyPromptEntity
 import com.tgaiclient.data.prefs.AiProvider
 import com.tgaiclient.data.prefs.AppSettings
+import com.tgaiclient.ui.components.ApiKeyHelpDialog
 import com.tgaiclient.ui.components.MarkdownText
+import com.tgaiclient.ui.components.ModelSelectorField
 import com.tgaiclient.ui.theme.AccentPurple
 import com.tgaiclient.ui.theme.DangerRed
 import com.tgaiclient.ui.theme.StealthGreen
@@ -70,8 +75,10 @@ import com.tgaiclient.ui.theme.TextSecondary
 @Composable
 fun AiAnalysisBottomSheet(
     settings: AppSettings,
+    aiClient: AiClient,
     indexedCount: Int,
     attachableMediaCount: Int,
+    hasDossier: Boolean,
     prompts: List<ReplyPromptEntity>,
     attachmentsByPrompt: Map<Long, List<PromptAttachmentEntity>>,
     activePromptId: Long?,
@@ -86,7 +93,8 @@ fun AiAnalysisBottomSheet(
         messageLimit: Int,
         prompt: String,
         attachGeminiMedia: Boolean,
-        selectedAttachmentIds: Set<Long>
+        selectedAttachmentIds: Set<Long>,
+        includeDossier: Boolean
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -105,10 +113,12 @@ fun AiAnalysisBottomSheet(
     var openAiBaseUrl by rememberSaveable { mutableStateOf(settings.openAiBaseUrl) }
 
     var showApiKey by rememberSaveable { mutableStateOf(false) }
-    var messageLimitInput by rememberSaveable { mutableStateOf("300") }
+    var showHelpDialog by rememberSaveable { mutableStateOf(false) }
+    var messageLimitInput by rememberSaveable { mutableStateOf("1000") }
     var promptInput by rememberSaveable { mutableStateOf(AiPromptPreset.SUMMARY.prompt) }
     var selectedPreset by rememberSaveable { mutableStateOf<String?>(AiPromptPreset.SUMMARY.name) }
     var attachGeminiMedia by rememberSaveable { mutableStateOf(false) }
+    var includeDossier by rememberSaveable { mutableStateOf(hasDossier) }
 
     val allAttachments = remember(prompts, attachmentsByPrompt) {
         val promptNames = prompts.associate { it.id to it.name }
@@ -119,7 +129,6 @@ fun AiAnalysisBottomSheet(
     }
     var selectedDocIds by rememberSaveable { mutableStateOf(emptyList<Long>()) }
 
-    // Keep defaults synced if user entered them in Settings
     LaunchedEffect(settings) {
         if (geminiKey.isBlank() && settings.geminiApiKey.isNotBlank()) geminiKey = settings.geminiApiKey
         if (openAiKey.isBlank() && settings.openAiApiKey.isNotBlank()) openAiKey = settings.openAiApiKey
@@ -137,17 +146,32 @@ fun AiAnalysisBottomSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = AccentPurple
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "AI-анализ переписки",
-                    style = MaterialTheme.typography.titleLarge
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = AccentPurple
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "AI-анализ переписки",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                }
+                TextButton(onClick = { showHelpDialog = true }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Ключи")
+                }
             }
 
             // Provider Selector
@@ -169,21 +193,16 @@ fun AiAnalysisBottomSheet(
                 }
             }
 
-            // Model & Key fields
-            OutlinedTextField(
+            // Model Selector with dropdown + live refresh + custom input
+            ModelSelectorField(
+                provider = provider,
                 value = if (provider == AiProvider.GEMINI) geminiModel else openAiModel,
                 onValueChange = {
                     if (provider == AiProvider.GEMINI) geminiModel = it else openAiModel = it
                 },
-                label = { Text("Модель") },
-                placeholder = {
-                    Text(
-                        if (provider == AiProvider.GEMINI) AppSettings.DEFAULT_GEMINI_MODEL
-                        else AppSettings.DEFAULT_OPENAI_MODEL
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                apiKey = if (provider == AiProvider.GEMINI) geminiKey else openAiKey,
+                openAiBaseUrl = openAiBaseUrl,
+                aiClient = aiClient
             )
 
             OutlinedTextField(
@@ -219,21 +238,44 @@ fun AiAnalysisBottomSheet(
                 )
             }
 
-            // Message window size
+            // Message window size (0 = all indexed messages, no 5000 cap!)
             OutlinedTextField(
                 value = messageLimitInput,
                 onValueChange = { messageLimitInput = it.filter { ch -> ch.isDigit() } },
-                label = { Text("Количество последних сообщений (в БД: $indexedCount)") },
+                label = { Text("Сообщений в анализ (0 = все $indexedCount в БД)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth()
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("100", "300", "1000").forEach { presetCount ->
+                listOf(
+                    "300" to "300",
+                    "1000" to "1000",
+                    "5000" to "5000",
+                    "10000" to "10000",
+                    "0" to "Все ($indexedCount)"
+                ).forEach { (presetVal, label) ->
                     FilterChip(
-                        selected = messageLimitInput == presetCount,
-                        onClick = { messageLimitInput = presetCount },
-                        label = { Text(presetCount) }
+                        selected = messageLimitInput == presetVal,
+                        onClick = { messageLimitInput = presetVal },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            if (hasDossier) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Checkbox(
+                        checked = includeDossier,
+                        onCheckedChange = { includeDossier = it }
+                    )
+                    Text(
+                        text = "Включить Досье собеседника в контекст анализа",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(start = 4.dp)
                     )
                 }
             }
@@ -375,7 +417,7 @@ fun AiAnalysisBottomSheet(
                 onClick = {
                     val activeModel = if (provider == AiProvider.GEMINI) geminiModel else openAiModel
                     val activeKey = if (provider == AiProvider.GEMINI) geminiKey else openAiKey
-                    val limit = messageLimitInput.toIntOrNull() ?: 300
+                    val limit = messageLimitInput.toIntOrNull() ?: 1000
                     onAnalyze(
                         provider,
                         activeKey,
@@ -384,7 +426,8 @@ fun AiAnalysisBottomSheet(
                         limit,
                         promptInput,
                         attachGeminiMedia,
-                        selectedDocIds.toSet()
+                        selectedDocIds.toSet(),
+                        includeDossier && hasDossier
                     )
                 },
                 enabled = !aiState.isLoading && indexedCount > 0,
@@ -434,6 +477,7 @@ fun AiAnalysisBottomSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val metaParts = buildList {
+                                if (aiState.includedDossier) add("досье")
                                 if (aiState.attachedDocsCount > 0) add("файлов: ${aiState.attachedDocsCount}")
                                 if (aiState.attachedMediaCount > 0) add("медиа: ${aiState.attachedMediaCount}")
                             }.joinToString(", ")
@@ -487,5 +531,9 @@ fun AiAnalysisBottomSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (showHelpDialog) {
+        ApiKeyHelpDialog(onDismiss = { showHelpDialog = false })
     }
 }

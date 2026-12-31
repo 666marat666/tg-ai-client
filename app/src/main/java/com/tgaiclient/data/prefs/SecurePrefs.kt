@@ -41,9 +41,9 @@ data class AppSettings(
         get() = hasTelegramCredentials || geminiApiKey.isNotBlank() || openAiApiKey.isNotBlank()
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
         const val DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
-        const val DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+        const val DEFAULT_OPENAI_MODEL = "gpt-6.2-sol"
     }
 }
 

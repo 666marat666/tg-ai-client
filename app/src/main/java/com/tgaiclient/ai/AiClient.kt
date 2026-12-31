@@ -46,8 +46,8 @@ data class AiAnalysisResult(
 class AiClient {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
+        .readTimeout(240, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
@@ -104,6 +104,194 @@ class AiClient {
                 systemInstruction = request.systemInstruction,
                 instructionText = combinedInstruction
             )
+        }
+    }
+
+    /**
+     * Fetches live model IDs available to the user's API key from Google AI Studio or an OpenAI-compatible server.
+     */
+    suspend fun fetchAvailableModels(
+        provider: AiProvider,
+        apiKey: String,
+        openAiBaseUrl: String
+    ): List<AiModelOption> = withContext(Dispatchers.IO) {
+        when (provider) {
+            AiProvider.GEMINI -> {
+                val key = apiKey.trim()
+                if (key.isEmpty()) {
+                    throw IllegalArgumentException("Сначала введите API-ключ Gemini, чтобы загрузить список моделей.")
+                }
+                val encodedKey = URLEncoder.encode(key, "UTF-8")
+                val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$encodedKey"
+                val req = Request.Builder().url(url).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = extractErrorMessage(body) ?: "HTTP ${resp.code}"
+                        throw IllegalStateException("Ошибка загрузки моделей Gemini: $err")
+                    }
+                    val root = json.parseToJsonElement(body).jsonObject
+                    val models = root["models"]?.jsonArray.orEmpty()
+                    models.mapNotNull { elem ->
+                        val obj = elem.jsonObject
+                        val methods = obj["supportedGenerationMethods"]?.jsonArray
+                            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                            .orEmpty()
+                        if (methods.isNotEmpty() && "generateContent" !in methods) {
+                            return@mapNotNull null
+                        }
+                        val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val id = rawName.removePrefix("models/")
+                        val displayName = obj["displayName"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        AiModelOption(id = id, subtitle = displayName)
+                    }.sortedByDescending { it.id }
+                }
+            }
+
+            AiProvider.OPENAI -> {
+                val cleanBase = openAiBaseUrl.trim().ifBlank { "https://api.openai.com/v1" }
+                    .trimEnd('/')
+                    .removeSuffix("/chat/completions")
+                val url = "$cleanBase/models"
+                val builder = Request.Builder().url(url).get()
+                if (apiKey.isNotBlank()) {
+                    builder.header("Authorization", "Bearer ${apiKey.trim()}")
+                }
+                httpClient.newCall(builder.build()).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = extractErrorMessage(body) ?: "HTTP ${resp.code}"
+                        throw IllegalStateException("Ошибка загрузки моделей: $err")
+                    }
+                    val root = json.parseToJsonElement(body).jsonObject
+                    val data = root["data"]?.jsonArray.orEmpty()
+                    data.mapNotNull { elem ->
+                        val obj = elem.jsonObject
+                        val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val name = obj["name"]?.jsonPrimitive?.contentOrNull
+                            ?: obj["owned_by"]?.jsonPrimitive?.contentOrNull
+                            .orEmpty()
+                        AiModelOption(id = id, subtitle = name)
+                    }.sortedBy { it.id }
+                }
+            }
+        }
+    }
+
+    /**
+     * Stealth Voice / Audio / VideoNote / Photo Intelligence for a single message media file.
+     * Analyzes transcript, meaning, vocal tone/emotions/hesitations/bluff (for voice/audio) or image details (for photo).
+     */
+    suspend fun analyzeSingleMediaFile(
+        provider: AiProvider,
+        apiKey: String,
+        model: String,
+        openAiBaseUrl: String,
+        chatTitle: String,
+        targetMessage: MessageEntity,
+        mediaFile: File,
+        recentContext: List<MessageEntity>
+    ): String = withContext(Dispatchers.IO) {
+        if (!mediaFile.exists() || mediaFile.length() <= 0L) {
+            throw IllegalArgumentException("Медиафайл не найден на устройстве.")
+        }
+        if (mediaFile.length() > 18L * 1024 * 1024) {
+            throw IllegalArgumentException("Файл слишком большой для inline-разбора (>18 МБ).")
+        }
+
+        val mime = resolveMultimodalMime(mediaFile.name, targetMessage.mediaType)
+            ?: throw IllegalArgumentException("Формат файла (${mediaFile.extension}) не поддерживается для мультимодального разбора.")
+        val bytes = mediaFile.readBytes()
+        val base64Data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val isAudioOrVideo = mime.startsWith("audio/") || mime.startsWith("video/")
+
+        val contextBlock = if (recentContext.isNotEmpty()) {
+            "Контекст последних сообщений чата «$chatTitle»:\n" +
+                TranscriptFormatter.formatRoleExplicitTranscript(recentContext)
+        } else {
+            "Чат: $chatTitle"
+        }
+
+        val analysisInstruction = if (isAudioOrVideo) {
+            buildString {
+                appendLine(contextBlock)
+                appendLine()
+                appendLine("Разбери прикреплённое голосовое/аудио сообщение (${TranscriptFormatter.formatRoleExplicitLine(targetMessage)}) максимально подробно на русском языке по структуре:")
+                appendLine("### 1. Суть в 2 строках")
+                appendLine("Краткая выжимка, чего на самом деле хочет отправитель.")
+                appendLine("### 2. Дословная расшифровка")
+                appendLine("Точный текст сказанного.")
+                appendLine("### 3. Интонация, эмоции и детектор блефа")
+                appendLine("Разбери темп речи, уверенность/нервозность, паузы, вздохи, давление, скрытые сомнения или манипуляции на конкретных фразах.")
+                appendLine("### 4. Рекомендация по позиции")
+                append("Как выгоднее всего отреагировать с сохранением рычага и границ.")
+            }
+        } else {
+            buildString {
+                appendLine(contextBlock)
+                appendLine()
+                appendLine("Разбери прикреплённое изображение к сообщению (${TranscriptFormatter.formatRoleExplicitLine(targetMessage)}) на русском языке:")
+                appendLine("1. Что именно изображено / какой текст есть на скриншоте или фото.")
+                appendLine("2. Смысл и подтекст в рамках текущей переписки.")
+                append("3. На какие детали стоит обратить внимание перед ответом.")
+            }
+        }
+
+        when (provider) {
+            AiProvider.GEMINI -> {
+                if (apiKey.isBlank()) {
+                    throw IllegalArgumentException("Укажите API-ключ Google AI Studio (Gemini) для разбора медиа.")
+                }
+                val payload = buildJsonObject {
+                    put("contents", buildJsonArray {
+                        add(buildJsonObject {
+                            put("role", "user")
+                            put("parts", buildJsonArray {
+                                add(buildJsonObject { put("text", analysisInstruction) })
+                                add(buildJsonObject {
+                                    put("inline_data", buildJsonObject {
+                                        put("mime_type", mime)
+                                        put("data", base64Data)
+                                    })
+                                })
+                            })
+                        })
+                    })
+                    put("generationConfig", buildJsonObject { put("temperature", 0.3) })
+                }
+                executeGeminiPayload(apiKey.trim(), model.trim(), payload, attachedCount = 1).responseText
+            }
+
+            AiProvider.OPENAI -> {
+                if (isAudioOrVideo) {
+                    throw IllegalArgumentException(
+                        "Прямой аудио-разбор интонации (.ogg/.mp4) поддерживается через Google Gemini. Добавьте ключ Gemini в Настройках или переключите провайдер на Gemini."
+                    )
+                }
+                val cleanBase = openAiBaseUrl.trim().ifBlank { "https://api.openai.com/v1" }.trimEnd('/')
+                val url = if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
+                val payload = buildJsonObject {
+                    put("model", model.trim())
+                    put("messages", buildJsonArray {
+                        add(buildJsonObject {
+                            put("role", "user")
+                            put("content", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("type", "text")
+                                    put("text", analysisInstruction)
+                                })
+                                add(buildJsonObject {
+                                    put("type", "image_url")
+                                    put("image_url", buildJsonObject {
+                                        put("url", "data:$mime;base64,$base64Data")
+                                    })
+                                })
+                            })
+                        })
+                    })
+                }
+                executeOpenAiPayload(apiKey.trim(), url, payload, allowRetryWithoutTemp = false).responseText
+            }
         }
     }
 
@@ -165,6 +353,15 @@ class AiClient {
             })
         }
 
+        return executeGeminiPayload(apiKey, model, payload, attachedFiles.size)
+    }
+
+    private fun executeGeminiPayload(
+        apiKey: String,
+        model: String,
+        payload: JsonObject,
+        attachedCount: Int
+    ): AiAnalysisResult {
         val encodedModel = URLEncoder.encode(model, "UTF-8")
         val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$encodedModel:generateContent?key=$encodedKey"
@@ -202,7 +399,7 @@ class AiClient {
 
             return AiAnalysisResult(
                 responseText = text,
-                attachedMediaCount = attachedFiles.size
+                attachedMediaCount = attachedCount
             )
         }
     }
@@ -224,9 +421,11 @@ class AiClient {
         val resolvedSystem = systemInstruction?.takeIf { it.isNotBlank() }
             ?: "Ты — аналитический ассистент, помогающий пользователю разбирать личную историю переписки из Telegram. Отвечай чётко, структурно и по делу."
 
-        val payload = buildJsonObject {
+        fun buildPayload(includeTemperature: Boolean): JsonObject = buildJsonObject {
             put("model", model)
-            put("temperature", 0.4)
+            if (includeTemperature) {
+                put("temperature", 0.4)
+            }
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "system")
@@ -239,6 +438,26 @@ class AiClient {
             })
         }
 
+        return try {
+            executeOpenAiPayload(
+                apiKey = apiKey,
+                url = url,
+                payload = buildPayload(includeTemperature = true),
+                allowRetryWithoutTemp = true,
+                fallbackPayloadProvider = { buildPayload(includeTemperature = false) }
+            )
+        } catch (e: Exception) {
+            throw e
+        }
+    }
+
+    private fun executeOpenAiPayload(
+        apiKey: String,
+        url: String,
+        payload: JsonObject,
+        allowRetryWithoutTemp: Boolean,
+        fallbackPayloadProvider: (() -> JsonObject)? = null
+    ): AiAnalysisResult {
         val reqBuilder = Request.Builder()
             .url(url)
             .post(payload.toString().toRequestBody(jsonMediaType))
@@ -250,6 +469,19 @@ class AiClient {
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                // Reasoning models sometimes reject temperature != 1; retry automatically without temperature
+                if (allowRetryWithoutTemp &&
+                    response.code == 400 &&
+                    bodyStr.contains("temperature", ignoreCase = true) &&
+                    fallbackPayloadProvider != null
+                ) {
+                    return executeOpenAiPayload(
+                        apiKey = apiKey,
+                        url = url,
+                        payload = fallbackPayloadProvider(),
+                        allowRetryWithoutTemp = false
+                    )
+                }
                 val errMsg = extractErrorMessage(bodyStr) ?: "HTTP ${response.code}: ${response.message}"
                 throw IllegalStateException("Ошибка OpenAI API: $errMsg")
             }
@@ -291,7 +523,6 @@ class AiClient {
         val selected = mutableListOf<MediaAttachment>()
         var runningBytes = 0L
 
-        // Iterate from newest to oldest so we include the most recent voice notes & photos
         for (msg in messages.asReversed()) {
             if (selected.size >= maxFiles) break
             val path = msg.mediaLocalPath ?: continue
@@ -318,6 +549,22 @@ class AiClient {
             "png" -> "image/png"
             "webp" -> "image/webp"
             "ogg", "oga", "opus" -> "audio/ogg"
+            "mp3" -> "audio/mp3"
+            "m4a", "aac" -> "audio/aac"
+            "wav" -> "audio/wav"
+            else -> null
+        }
+    }
+
+    private fun resolveMultimodalMime(fileName: String, mediaType: String?): String? {
+        supportedGeminiMimeType(fileName)?.let { return it }
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext == "mp4") return "video/mp4"
+        return when (mediaType) {
+            "voice" -> "audio/ogg"
+            "audio" -> "audio/mp3"
+            "video_note", "video" -> "video/mp4"
+            "photo" -> "image/jpeg"
             else -> null
         }
     }

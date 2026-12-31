@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -35,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -53,6 +55,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.tgaiclient.BuildConfig
 import com.tgaiclient.data.prefs.AiProvider
+import com.tgaiclient.ui.components.ApiKeyHelpDialog
+import com.tgaiclient.ui.components.ModelSelectorField
 import com.tgaiclient.ui.theme.BgDark
 import com.tgaiclient.ui.theme.DangerRed
 import com.tgaiclient.ui.theme.SurfaceDark
@@ -83,6 +87,7 @@ fun SettingsScreen(
 
     var showGeminiKey by rememberSaveable { mutableStateOf(false) }
     var showOpenAiKey by rememberSaveable { mutableStateOf(false) }
+    var showApiKeyHelp by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(settings) {
         geminiKey = settings.geminiApiKey
@@ -166,7 +171,20 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("AI-провайдеры", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("AI-провайдеры", style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { showApiKeyHelp = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                                contentDescription = null
+                            )
+                            Text(" Как получить ключи")
+                        }
+                    }
                     Text(
                         text = "Все ключи шифруются через EncryptedSharedPreferences и хранятся только на устройстве.",
                         style = MaterialTheme.typography.labelMedium,
@@ -209,12 +227,14 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    OutlinedTextField(
+                    ModelSelectorField(
+                        provider = AiProvider.GEMINI,
                         value = geminiModel,
                         onValueChange = { geminiModel = it },
-                        label = { Text("Модель Gemini") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        apiKey = geminiKey,
+                        openAiBaseUrl = openAiBaseUrl,
+                        aiClient = viewModel.aiClient,
+                        label = "Модель Gemini (список или свой ID)"
                     )
 
                     OutlinedTextField(
@@ -242,12 +262,14 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    OutlinedTextField(
+                    ModelSelectorField(
+                        provider = AiProvider.OPENAI,
                         value = openAiModel,
                         onValueChange = { openAiModel = it },
-                        label = { Text("Модель OpenAI") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        apiKey = openAiKey,
+                        openAiBaseUrl = openAiBaseUrl,
+                        aiClient = viewModel.aiClient,
+                        label = "Модель OpenAI / OpenRouter (список или свой ID)"
                     )
 
                     Button(
@@ -505,5 +527,9 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (showApiKeyHelp) {
+        ApiKeyHelpDialog(onDismiss = { showApiKeyHelp = false })
     }
 }

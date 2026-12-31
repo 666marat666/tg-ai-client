@@ -119,7 +119,8 @@ object TranscriptFormatter {
         messagesChronological: List<MessageEntity>,
         replyToMessage: MessageEntity?,
         roughDraftNote: String?,
-        promptAttachments: List<PromptAttachmentEntity> = emptyList()
+        promptAttachments: List<PromptAttachmentEntity> = emptyList(),
+        dossierMarkdown: String? = null
     ): String {
         val trailingOwnCount = messagesChronological
             .asReversed()
@@ -134,6 +135,13 @@ object TranscriptFormatter {
             appendLine()
             appendLine("Моя цель и правила для этого собеседника (кастомный промпт):")
             appendLine(customInstructions.trim())
+
+            if (!dossierMarkdown.isNullOrBlank()) {
+                appendLine()
+                appendLine("=== ДОСЬЕ НА СОБЕСЕДНИКА (ХАРАКТЕР, ПРИВЫЧКИ, ТРИГГЕРЫ, ФАКТЫ) ===")
+                appendLine(dossierMarkdown.trim().take(20_000))
+                appendLine("=== КОНЕЦ ДОСЬЕ ===")
+            }
 
             val attachmentsBlock = formatAttachmentsContext(promptAttachments)
             if (attachmentsBlock.isNotEmpty()) {

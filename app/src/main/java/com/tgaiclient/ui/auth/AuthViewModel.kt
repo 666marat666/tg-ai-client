@@ -95,7 +95,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     securePrefs = prefs,
                     replyPromptDao = app.database.replyPromptDao(),
                     chatDao = app.database.chatDao(),
-                    messageDao = app.database.messageDao()
+                    messageDao = app.database.messageDao(),
+                    dossierDao = app.database.contactDossierDao()
                 )
                 if (summary.settings.hasTelegramCredentials) {
                     tdLib.ensureStarted()
@@ -103,6 +104,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 val details = buildList {
                     if (summary.importedPromptsCount > 0) add("промптов: +${summary.importedPromptsCount}")
                     if (summary.importedAttachmentsCount > 0) add("документов: +${summary.importedAttachmentsCount}")
+                    if (summary.importedDossiersCount > 0) add("досье: ${summary.importedDossiersCount}")
                     if (summary.importedChatsCount > 0) add("чатов: ${summary.importedChatsCount}")
                     if (summary.importedMessagesCount > 0) add("сообщ.: ${summary.importedMessagesCount}")
                 }.joinToString(", ")

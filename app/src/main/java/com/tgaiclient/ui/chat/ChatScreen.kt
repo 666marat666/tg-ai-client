@@ -12,6 +12,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,29 +38,34 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.ScheduleSend
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileDownloadDone
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -84,6 +91,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.tgaiclient.ai.PacingSuggestion
+import com.tgaiclient.ai.TacticalVectorOption
 import com.tgaiclient.ai.TranscriptFormatter
 import com.tgaiclient.data.db.MessageEntity
 import com.tgaiclient.data.db.PromptAttachmentEntity
@@ -119,11 +128,21 @@ fun ChatScreen(
     val replyToMessage by viewModel.replyToMessage.collectAsState()
     val isSendingMessage by viewModel.isSendingMessage.collectAsState()
     val isDraftingFastReply by viewModel.isDraftingFastReply.collectAsState()
+    val triadOptions by viewModel.triadOptions.collectAsState()
+    val isGeneratingTriad by viewModel.isGeneratingTriad.collectAsState()
+    val warGameState by viewModel.warGameState.collectAsState()
+    val dossier by viewModel.dossier.collectAsState()
+    val dossierUiState by viewModel.dossierUiState.collectAsState()
+    val newMessagesSinceDossier by viewModel.newMessagesSinceDossier.collectAsState()
+    val mediaIntelState by viewModel.mediaIntelState.collectAsState()
+    val downloadingMediaIds by viewModel.downloadingMediaIds.collectAsState()
     val replyPrompts by viewModel.replyPrompts.collectAsState()
     val attachmentsByPrompt by viewModel.attachmentsByPrompt.collectAsState()
     val activeReplyPrompt by viewModel.activeReplyPrompt.collectAsState()
     val replyContextCount by viewModel.replyContextCount.collectAsState()
     val scheduledMessages by viewModel.scheduledMessages.collectAsState()
+    val guardScheduledEnabled by viewModel.guardScheduledEnabled.collectAsState()
+    val pacingSuggestion by viewModel.pacingSuggestion.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.uiNotice.collect { msg ->
@@ -135,11 +154,14 @@ fun ChatScreen(
     var showSyncSheet by rememberSaveable { mutableStateOf(false) }
     var showAiSheet by rememberSaveable { mutableStateOf(false) }
     var showPromptsSheet by rememberSaveable { mutableStateOf(false) }
+    var showDossierSheet by rememberSaveable { mutableStateOf(false) }
+    var showWarGameSheet by rememberSaveable { mutableStateOf(false) }
+    var showMediaIntelSheet by rememberSaveable { mutableStateOf(false) }
     var showExportMenu by rememberSaveable { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* optional notification permission for progress bar */ }
+    ) { /* optional notification permission */ }
 
     fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -172,7 +194,8 @@ fun ChatScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Невидимка · $indexedCount сообщ. в БД",
+                            text = "Невидимка · $indexedCount сообщ." +
+                                if (dossier != null) " · Досье ✓" else "",
                             style = MaterialTheme.typography.labelMedium,
                             color = StealthGreen
                         )
@@ -185,6 +208,13 @@ fun ChatScreen(
                         if (!showSearchBar) viewModel.updateSearchQuery("")
                     }) {
                         Icon(Icons.Default.Search, contentDescription = "Поиск FTS")
+                    }
+                    IconButton(onClick = { showDossierSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Psychology,
+                            contentDescription = "Досье собеседника",
+                            tint = if (dossier != null) StealthGreen else MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     IconButton(onClick = { showSyncSheet = true }) {
                         Icon(
@@ -241,17 +271,29 @@ fun ChatScreen(
                 replyToMessage = replyToMessage,
                 isSending = isSendingMessage,
                 isDraftingFastReply = isDraftingFastReply,
+                isGeneratingTriad = isGeneratingTriad,
+                triadOptions = triadOptions,
                 replyPrompts = replyPrompts,
                 attachmentsByPrompt = attachmentsByPrompt,
                 activePrompt = activeReplyPrompt,
                 contextCount = replyContextCount,
                 scheduledMessages = scheduledMessages,
+                guardScheduledEnabled = guardScheduledEnabled,
+                pacingSuggestion = pacingSuggestion,
                 onDraftChanged = { viewModel.updateDraftText(it) },
                 onCancelReply = { viewModel.setReplyToMessage(null) },
                 onSelectPrompt = { viewModel.selectPromptForChat(it) },
                 onChangeContextCount = { viewModel.updateReplyContextCount(it) },
                 onOpenManagePrompts = { showPromptsSheet = true },
                 onGenerateFastReply = { viewModel.generateFastAiReply() },
+                onGenerateTriad = { viewModel.generateTacticalTriad() },
+                onSelectTriadOption = { viewModel.applyAiDraft(it.replyText) },
+                onDismissTriad = { viewModel.clearTriadOptions() },
+                onRunWarGame = {
+                    viewModel.runWarGame()
+                    showWarGameSheet = true
+                },
+                onToggleGuardScheduled = { viewModel.setGuardScheduledReplies(it) },
                 onSendNow = { viewModel.sendMessage(scheduleDelayMinutes = null) },
                 onScheduleSend = { delayMinutes -> viewModel.sendMessage(scheduleDelayMinutes = delayMinutes) },
                 onCancelScheduled = { msgId -> viewModel.cancelScheduledMessage(msgId) }
@@ -371,7 +413,13 @@ fun ChatScreen(
                     items(messages, key = { it.id }) { msg ->
                         MessageBubble(
                             message = msg,
+                            isDownloadingMedia = msg.id in downloadingMediaIds,
                             onReply = { viewModel.setReplyToMessage(msg) },
+                            onDownloadSingleMedia = { viewModel.downloadSingleMedia(msg.id) },
+                            onAnalyzeSingleMedia = {
+                                showMediaIntelSheet = true
+                                viewModel.analyzeSingleMessageMedia(msg)
+                            },
                             onOpenMedia = { path ->
                                 val openIntent = ChatExporter.createOpenMediaIntent(context, path)
                                 if (openIntent != null) {
@@ -412,15 +460,17 @@ fun ChatScreen(
     if (showAiSheet) {
         AiAnalysisBottomSheet(
             settings = settings,
+            aiClient = viewModel.aiClient,
             indexedCount = indexedCount,
             attachableMediaCount = viewModel.countAttachableGeminiMedia(),
+            hasDossier = dossier != null,
             prompts = replyPrompts,
             attachmentsByPrompt = attachmentsByPrompt,
             activePromptId = activeReplyPrompt?.id,
             aiState = aiState,
             onDismiss = { showAiSheet = false },
             onUseAsDraft = { draft -> viewModel.applyAiDraft(draft) },
-            onAnalyze = { provider, apiKey, model, baseUrl, limit, prompt, attachMedia, selectedDocIds ->
+            onAnalyze = { provider, apiKey, model, baseUrl, limit, prompt, attachMedia, selectedDocIds, includeDossier ->
                 viewModel.runAiAnalysis(
                     provider = provider,
                     apiKey = apiKey,
@@ -429,11 +479,13 @@ fun ChatScreen(
                     messageLimit = limit,
                     prompt = prompt,
                     attachGeminiMedia = attachMedia,
-                    selectedAttachmentIds = selectedDocIds
+                    selectedAttachmentIds = selectedDocIds,
+                    includeDossier = includeDossier
                 )
             }
         )
     }
+
     if (showPromptsSheet) {
         ReplyPromptsBottomSheet(
             prompts = replyPrompts,
@@ -460,6 +512,40 @@ fun ChatScreen(
             onDeleteAttachment = { viewModel.deleteAttachment(it) }
         )
     }
+
+    if (showDossierSheet) {
+        ContactDossierBottomSheet(
+            chatTitle = chat?.title ?: "Чат #${viewModel.chatId}",
+            indexedCount = indexedCount,
+            newMessagesSinceDossier = newMessagesSinceDossier,
+            dossier = dossier,
+            uiState = dossierUiState,
+            onDismiss = { showDossierSheet = false },
+            onGenerateInitial = { limit -> viewModel.generateDossierFromScratch(limit) },
+            onUpdateIncremental = { viewModel.updateDossierIncrementally() },
+            onRunRadar = { viewModel.runContradictionRadar() },
+            onSaveManual = { markdown -> viewModel.saveDossierManual(markdown) },
+            onToggleAutoInclude = { enabled -> viewModel.toggleDossierAutoInclude(enabled) }
+        )
+    }
+
+    if (showWarGameSheet) {
+        WarGameBottomSheet(
+            state = warGameState,
+            onDismiss = { showWarGameSheet = false },
+            onReplaceDraft = { stronger -> viewModel.applyAiDraft(stronger) }
+        )
+    }
+
+    if (showMediaIntelSheet) {
+        MediaIntelBottomSheet(
+            state = mediaIntelState,
+            onDismiss = { showMediaIntelSheet = false },
+            onReplyToAnalyzedMessage = { msg, report ->
+                viewModel.prepareReplyWithMediaIntel(msg, report)
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -469,17 +555,26 @@ private fun MessageComposerBar(
     replyToMessage: MessageEntity?,
     isSending: Boolean,
     isDraftingFastReply: Boolean,
+    isGeneratingTriad: Boolean,
+    triadOptions: List<TacticalVectorOption>,
     replyPrompts: List<ReplyPromptEntity>,
     attachmentsByPrompt: Map<Long, List<PromptAttachmentEntity>>,
     activePrompt: ReplyPromptEntity?,
     contextCount: Int,
     scheduledMessages: List<ScheduledMessageItem>,
+    guardScheduledEnabled: Boolean,
+    pacingSuggestion: PacingSuggestion,
     onDraftChanged: (String) -> Unit,
     onCancelReply: () -> Unit,
     onSelectPrompt: (ReplyPromptEntity) -> Unit,
     onChangeContextCount: (Int) -> Unit,
     onOpenManagePrompts: () -> Unit,
     onGenerateFastReply: () -> Unit,
+    onGenerateTriad: () -> Unit,
+    onSelectTriadOption: (TacticalVectorOption) -> Unit,
+    onDismissTriad: () -> Unit,
+    onRunWarGame: () -> Unit,
+    onToggleGuardScheduled: (Boolean) -> Unit,
     onSendNow: () -> Unit,
     onScheduleSend: (Int) -> Unit,
     onCancelScheduled: (Long) -> Unit
@@ -511,20 +606,26 @@ private fun MessageComposerBar(
                                 .fillMaxWidth()
                                 .clickable { expandScheduled = !expandScheduled },
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Schedule,
-                                contentDescription = null,
-                                tint = AccentBlue,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Отложенных ответов: ${scheduledMessages.size}" +
-                                    if (expandScheduled) " (скрыть)" else " (показать)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = AccentBlue
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = null,
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Отложенных: ${scheduledMessages.size}" +
+                                        (if (guardScheduledEnabled) " · Guard ✓" else "") +
+                                        if (expandScheduled) " (скрыть)" else " (показать)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AccentBlue
+                                )
+                            }
                         }
                         if (expandScheduled) {
                             Spacer(modifier = Modifier.height(6.dp))
@@ -566,6 +667,71 @@ private fun MessageComposerBar(
                 }
             }
 
+            // Tactical Triad (3 Vectors) Strip when generated
+            if (triadOptions.isNotEmpty()) {
+                Surface(
+                    color = SurfaceVariantDark,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Выберите тактический вектор (тап → в поле ввода):",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AccentPurple
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Скрыть",
+                                tint = TextSecondary,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable(onClick = onDismissTriad)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(triadOptions) { option ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .width(240.dp)
+                                        .clickable { onSelectTriadOption(option) }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "${option.emoji} ${option.title}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = StealthGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = option.replyText,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Fast AI Reply Prompt Switcher Row
             LazyRow(
                 modifier = Modifier
@@ -593,7 +759,7 @@ private fun MessageComposerBar(
                             expanded = showContextMenu,
                             onDismissRequest = { showContextMenu = false }
                         ) {
-                            listOf(10, 20, 50, 100, 200, 500).forEach { count ->
+                            listOf(10, 20, 50, 100, 200, 500, 1000).forEach { count ->
                                 DropdownMenuItem(
                                     text = { Text("Последние $count сообщений") },
                                     onClick = {
@@ -693,33 +859,72 @@ private fun MessageComposerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // Fast AI Draft Button
-                FilledTonalIconButton(
-                    onClick = onGenerateFastReply,
-                    enabled = !isDraftingFastReply && !isSending,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = SurfaceVariantDark,
-                        contentColor = AccentPurple
-                    ),
+                // ✨ Fast AI Draft Button (tap = 1 draft, long-press = War-Game if draft exists)
+                Surface(
+                    color = SurfaceVariantDark,
+                    shape = CircleShape,
                     modifier = Modifier
                         .padding(bottom = 4.dp)
-                        .size(44.dp)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            enabled = !isDraftingFastReply && !isSending,
+                            onClick = onGenerateFastReply,
+                            onLongClick = {
+                                if (draftText.isNotBlank()) onRunWarGame() else onGenerateTriad()
+                            }
+                        )
                 ) {
-                    if (isDraftingFastReply) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = AccentPurple
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isDraftingFastReply) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = AccentPurple
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Быстрый AI-ответ",
+                                tint = AccentPurple,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                // 3x Tactical Triad Button
+                Surface(
+                    color = SurfaceVariantDark,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .padding(bottom = 4.dp)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = !isGeneratingTriad && !isSending,
+                            onClick = onGenerateTriad
                         )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "Быстрый AI-черновик"
-                        )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isGeneratingTriad) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = StealthGreen
+                            )
+                        } else {
+                            Text(
+                                text = "3x",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = StealthGreen
+                            )
+                        }
                     }
                 }
 
@@ -728,8 +933,8 @@ private fun MessageComposerBar(
                     onValueChange = onDraftChanged,
                     placeholder = {
                         Text(
-                            text = activePrompt?.let { "Направление для ✨ или сообщение (${it.name})..." }
-                                ?: "Направление для ✨ или сообщение...",
+                            text = activePrompt?.let { "Направление для ✨/3x или ответ (${it.name})..." }
+                                ?: "Направление для ✨/3x или ответ...",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -739,14 +944,32 @@ private fun MessageComposerBar(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Postpone / Schedule button + dropdown
+                // Shadow War-Game Sparring button (visible when draft is typed)
+                if (draftText.isNotBlank()) {
+                    IconButton(
+                        onClick = onRunWarGame,
+                        enabled = !isSending,
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = "Спарринг черновика (War-Game)",
+                            tint = AccentPurple,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                // Postpone / Schedule button + Smart Leverage Pacing & Guard dropdown
                 Box {
                     IconButton(
                         onClick = { showScheduleMenu = true },
                         enabled = !isSending && draftText.isNotBlank(),
                         modifier = Modifier
                             .padding(bottom = 4.dp)
-                            .size(42.dp)
+                            .size(38.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ScheduleSend,
@@ -759,6 +982,30 @@ private fun MessageComposerBar(
                         expanded = showScheduleMenu,
                         onDismissRequest = { showScheduleMenu = false }
                     ) {
+                        // Smart Leverage Pacing suggestion at top
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = pacingSuggestion.summaryLabel,
+                                    color = StealthGreen,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Bolt,
+                                    contentDescription = null,
+                                    tint = StealthGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showScheduleMenu = false
+                                onScheduleSend(pacingSuggestion.suggestedDelayMinutes)
+                            }
+                        )
+                        HorizontalDivider()
+
                         val nowSec = System.currentTimeMillis() / 1000L
                         listOf(
                             5 to "Через 5 мин",
@@ -789,6 +1036,30 @@ private fun MessageComposerBar(
                                 showCustomDelayDialog = true
                             }
                         )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = guardScheduledEnabled,
+                                        onCheckedChange = null
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Guard: стоп, если напишет раньше")
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = AccentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                onToggleGuardScheduled(!guardScheduledEnabled)
+                            }
+                        )
                     }
                 }
 
@@ -799,7 +1070,7 @@ private fun MessageComposerBar(
                     shape = CircleShape,
                     modifier = Modifier
                         .padding(bottom = 4.dp)
-                        .size(44.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
                         .combinedClickable(
                             enabled = canSend,
@@ -862,10 +1133,14 @@ private fun MessageComposerBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubble(
     message: MessageEntity,
+    isDownloadingMedia: Boolean,
     onReply: () -> Unit,
+    onDownloadSingleMedia: () -> Unit,
+    onAnalyzeSingleMedia: () -> Unit,
     onOpenMedia: (String) -> Unit
 ) {
     val alignment = if (message.isOutgoing) Alignment.End else Alignment.Start
@@ -880,7 +1155,7 @@ private fun MessageBubble(
         Card(
             colors = CardDefaults.cardColors(containerColor = bubbleColor),
             shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.widthIn(max = 320.dp)
+            modifier = Modifier.widthIn(max = 330.dp)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -921,33 +1196,87 @@ private fun MessageBubble(
 
                 if (message.mediaType != null) {
                     val hasLocal = !message.mediaLocalPath.isNullOrBlank()
-                    Surface(
-                        color = SurfaceVariantDark,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.clickable(enabled = hasLocal) {
-                            message.mediaLocalPath?.let(onOpenMedia)
-                        }
+                    val supportsStealthAi = message.mediaType in setOf("voice", "audio", "video_note", "photo")
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (hasLocal) Icons.Default.FileDownloadDone else Icons.Default.AttachFile,
-                                contentDescription = null,
-                                tint = if (hasLocal) StealthGreen else TextSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = if (hasLocal) {
-                                    "media: ${message.mediaType} (открыть)"
+                        // 1. Open if downloaded, OR download just this single media file on tap!
+                        Surface(
+                            color = SurfaceVariantDark,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable(enabled = !isDownloadingMedia) {
+                                if (hasLocal) {
+                                    message.mediaLocalPath?.let(onOpenMedia)
                                 } else {
-                                    "media: ${message.mediaType}"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (hasLocal) StealthGreen else TextSecondary
-                            )
+                                    onDownloadSingleMedia()
+                                }
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (isDownloadingMedia) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = AccentBlue
+                                    )
+                                    Text(
+                                        text = "Качаю...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AccentBlue
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (hasLocal) Icons.Default.FileDownloadDone else Icons.Default.Download,
+                                        contentDescription = null,
+                                        tint = if (hasLocal) StealthGreen else AccentBlue,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (hasLocal) {
+                                            "${message.mediaType} (открыть)"
+                                        } else {
+                                            "Скачать ${message.mediaType}"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (hasLocal) StealthGreen else AccentBlue
+                                    )
+                                }
+                            }
+                        }
+
+                        // 2. Stealth AI Voice / Photo Analysis (auto-downloads just this 1 file if needed!)
+                        if (supportsStealthAi) {
+                            Surface(
+                                color = SurfaceVariantDark,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.clickable(enabled = !isDownloadingMedia) {
+                                    onAnalyzeSingleMedia()
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.GraphicEq,
+                                        contentDescription = null,
+                                        tint = AccentPurple,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (message.mediaType == "photo") "AI-разбор" else "Тихий разбор",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AccentPurple
+                                    )
+                                }
+                            }
                         }
                     }
                 }

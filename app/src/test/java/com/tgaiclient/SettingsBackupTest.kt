@@ -1,7 +1,9 @@
 package com.tgaiclient
 
 import com.tgaiclient.data.db.ChatEntity
+import com.tgaiclient.data.db.ContactDossierEntity
 import com.tgaiclient.data.db.MessageEntity
+import com.tgaiclient.data.prefs.AppSettings
 import com.tgaiclient.data.prefs.PortableSettingsSnapshot
 import com.tgaiclient.export.BackupChatReplyPref
 import com.tgaiclient.export.BackupPromptAttachment
@@ -153,7 +155,7 @@ class SettingsBackupTest {
 
         assertEquals(77777, parsed.settings.apiId)
         assertEquals("my-gem-key", parsed.settings.geminiApiKey)
-        assertEquals("gemini-2.5-flash", parsed.settings.geminiModel)
+        assertEquals(AppSettings.DEFAULT_GEMINI_MODEL, parsed.settings.geminiModel)
         assertEquals("", parsed.settings.openAiApiKey)
     }
 
@@ -286,6 +288,13 @@ class SettingsBackupTest {
                 )
             )
 
+            val dossier = ContactDossierEntity(
+                chatId = 777L,
+                markdownContent = "## Характер\nЛюбит торговаться в последний момент.",
+                lastAnalyzedMsgId = 501L,
+                autoIncludeInContext = true
+            )
+
             val zipBuffer = ByteArrayOutputStream()
             SettingsBackupManager.writeFullZipArchive(
                 outputStream = zipBuffer,
@@ -294,7 +303,8 @@ class SettingsBackupTest {
                 chatReplyPrefs = chatPrefs,
                 chats = listOf(chat),
                 messages = messages,
-                includeChatMedia = true
+                includeChatMedia = true,
+                dossiers = listOf(dossier)
             )
 
             val zipBytes = zipBuffer.toByteArray()
@@ -341,7 +351,14 @@ class SettingsBackupTest {
             assertNotNull(savedMediaPath)
             assertArrayEquals(mediaBytes, unpacked.binaryEntries[savedMediaPath])
 
-            // 4. Full manifest round-trip
+            // 4. Full manifest + human-readable dossier.md round-trip
+            val dossierMdEntry = unpacked.binaryEntries.keys.firstOrNull { it.endsWith("/dossier.md") }
+            assertNotNull(dossierMdEntry)
+            assertTrue(
+                unpacked.binaryEntries[dossierMdEntry]!!.toString(Charsets.UTF_8)
+                    .contains("Любит торговаться")
+            )
+            assertEquals(1, unpacked.manifestData.dossiers.size)
             assertEquals(314159, unpacked.manifestData.settings.apiId)
             assertEquals(1, unpacked.manifestData.chatReplyPrefs.size)
             assertEquals("Переговоры и границы", unpacked.manifestData.chatReplyPrefs[0].activePromptName)

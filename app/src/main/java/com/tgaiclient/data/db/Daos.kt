@@ -78,6 +78,21 @@ interface MessageDao {
     )
     suspend fun getLatestMessages(chatId: Long, limit: Int): List<MessageEntity>
 
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE chatId = :chatId AND id > :afterMessageId
+        ORDER BY dateEpochSec ASC, id ASC
+        """
+    )
+    suspend fun getMessagesNewerThan(chatId: Long, afterMessageId: Long): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND id = :messageId LIMIT 1")
+    suspend fun getMessage(chatId: Long, messageId: Long): MessageEntity?
+
+    @Query("UPDATE messages SET mediaLocalPath = :localPath WHERE chatId = :chatId AND id = :messageId")
+    suspend fun updateMessageMediaPath(chatId: Long, messageId: Long, localPath: String)
+
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY dateEpochSec ASC, id ASC")
     suspend fun getAllMessagesAsc(chatId: Long): List<MessageEntity>
 
@@ -137,6 +152,9 @@ interface ReplyPromptDao {
     @Query("SELECT * FROM chat_reply_prefs WHERE chatId = :chatId LIMIT 1")
     fun observeChatReplyPrefs(chatId: Long): Flow<ChatReplyPrefsEntity?>
 
+    @Query("SELECT * FROM chat_reply_prefs WHERE chatId = :chatId LIMIT 1")
+    suspend fun getChatReplyPrefs(chatId: Long): ChatReplyPrefsEntity?
+
     @Query("SELECT * FROM chat_reply_prefs")
     suspend fun getAllChatReplyPrefs(): List<ChatReplyPrefsEntity>
 
@@ -169,4 +187,25 @@ interface ReplyPromptDao {
 
     @Query("DELETE FROM prompt_attachments WHERE promptId = :promptId")
     suspend fun deleteAttachmentsForPrompt(promptId: Long)
+}
+
+@Dao
+interface ContactDossierDao {
+    @Query("SELECT * FROM contact_dossiers WHERE chatId = :chatId LIMIT 1")
+    fun observeDossier(chatId: Long): Flow<ContactDossierEntity?>
+
+    @Query("SELECT * FROM contact_dossiers WHERE chatId = :chatId LIMIT 1")
+    suspend fun getDossier(chatId: Long): ContactDossierEntity?
+
+    @Query("SELECT * FROM contact_dossiers")
+    suspend fun getAllDossiers(): List<ContactDossierEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDossier(dossier: ContactDossierEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDossiers(dossiers: List<ContactDossierEntity>)
+
+    @Query("DELETE FROM contact_dossiers WHERE chatId = :chatId")
+    suspend fun deleteDossier(chatId: Long)
 }

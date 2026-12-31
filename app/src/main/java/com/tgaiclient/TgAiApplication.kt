@@ -53,7 +53,8 @@ class TgAiApplication : Application() {
             context = this,
             securePrefs = securePrefs,
             chatDao = database.chatDao(),
-            messageDao = database.messageDao()
+            messageDao = database.messageDao(),
+            replyPromptDao = database.replyPromptDao()
         )
         syncManager = ChatSyncManager(
             context = this,

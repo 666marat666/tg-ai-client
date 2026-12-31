@@ -47,6 +47,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.tgaiclient.BuildConfig
 import com.tgaiclient.tdlib.AuthUiState
+import com.tgaiclient.ui.components.ApiKeyHelpDialog
 import com.tgaiclient.ui.theme.AccentBlue
 import com.tgaiclient.ui.theme.DangerRed
 import com.tgaiclient.ui.theme.StealthGreen
@@ -88,6 +89,7 @@ fun AuthScreen(viewModel: AuthViewModel) {
     var codeInput by rememberSaveable { mutableStateOf("") }
     var passwordInput by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
+    var showHelpDialog by rememberSaveable { mutableStateOf(false) }
     var localValidationError by rememberSaveable { mutableStateOf<String?>(null) }
 
     Scaffold { padding ->
@@ -197,6 +199,12 @@ fun AuthScreen(viewModel: AuthViewModel) {
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("Восстановить из бэкапа (.zip / .json)")
+                            }
+                            TextButton(
+                                onClick = { showHelpDialog = true },
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                            ) {
+                                Text("Справка: как получить api_id, api_hash и AI-ключи")
                             }
                         }
 
@@ -392,5 +400,9 @@ fun AuthScreen(viewModel: AuthViewModel) {
                 }
             }
         }
+    }
+
+    if (showHelpDialog) {
+        ApiKeyHelpDialog(onDismiss = { showHelpDialog = false })
     }
 }

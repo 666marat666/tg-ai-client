@@ -9,14 +9,21 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tgaiclient.TgAiApplication
 import com.tgaiclient.ai.AiAnalysisRequest
+import com.tgaiclient.ai.AiClient
+import com.tgaiclient.ai.PacingCalculator
+import com.tgaiclient.ai.PacingSuggestion
+import com.tgaiclient.ai.TacticalAiEngines
+import com.tgaiclient.ai.TacticalVectorOption
 import com.tgaiclient.ai.TranscriptFormatter
 import com.tgaiclient.data.db.ChatEntity
 import com.tgaiclient.data.db.ChatReplyPrefsEntity
+import com.tgaiclient.data.db.ContactDossierEntity
 import com.tgaiclient.data.db.FtsQuerySanitizer
 import com.tgaiclient.data.db.MessageEntity
 import com.tgaiclient.data.db.PromptAttachmentEntity
 import com.tgaiclient.data.db.ReplyPromptEntity
 import com.tgaiclient.data.prefs.AiProvider
+import com.tgaiclient.data.prefs.AppSettings
 import com.tgaiclient.export.ChatExporter
 import com.tgaiclient.export.DocumentTextExtractor
 import com.tgaiclient.export.ExportFormat
@@ -45,6 +52,7 @@ data class AiPanelState(
     val responseText: String? = null,
     val attachedMediaCount: Int = 0,
     val attachedDocsCount: Int = 0,
+    val includedDossier: Boolean = false,
     val error: String? = null
 )
 
@@ -58,9 +66,10 @@ class ChatViewModel(
     private val chatDao = app.database.chatDao()
     private val messageDao = app.database.messageDao()
     private val replyPromptDao = app.database.replyPromptDao()
+    private val dossierDao = app.database.contactDossierDao()
     private val tdLib = app.tdLibManager
     private val syncManager = app.syncManager
-    private val aiClient = app.aiClient
+    val aiClient: AiClient = app.aiClient
     val settings = app.securePrefs.settings
 
     val chat: StateFlow<ChatEntity?> = chatDao.observeChat(chatId)
@@ -85,6 +94,9 @@ class ChatViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val dossier: StateFlow<ContactDossierEntity?> = dossierDao.observeDossier(chatId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private val _aiState = MutableStateFlow(AiPanelState())
     val aiState: StateFlow<AiPanelState> = _aiState.asStateFlow()
 
@@ -99,6 +111,27 @@ class ChatViewModel(
 
     private val _isDraftingFastReply = MutableStateFlow(false)
     val isDraftingFastReply: StateFlow<Boolean> = _isDraftingFastReply.asStateFlow()
+
+    private val _triadOptions = MutableStateFlow<List<TacticalVectorOption>>(emptyList())
+    val triadOptions: StateFlow<List<TacticalVectorOption>> = _triadOptions.asStateFlow()
+
+    private val _isGeneratingTriad = MutableStateFlow(false)
+    val isGeneratingTriad: StateFlow<Boolean> = _isGeneratingTriad.asStateFlow()
+
+    private val _warGameState = MutableStateFlow(WarGameUiState())
+    val warGameState: StateFlow<WarGameUiState> = _warGameState.asStateFlow()
+
+    private val _dossierUiState = MutableStateFlow(DossierUiState())
+    val dossierUiState: StateFlow<DossierUiState> = _dossierUiState.asStateFlow()
+
+    private val _mediaIntelState = MutableStateFlow(MediaIntelUiState())
+    val mediaIntelState: StateFlow<MediaIntelUiState> = _mediaIntelState.asStateFlow()
+
+    private val _downloadingMediaIds = MutableStateFlow<Set<Long>>(emptySet())
+    val downloadingMediaIds: StateFlow<Set<Long>> = _downloadingMediaIds.asStateFlow()
+
+    // Extra temporary context from a decoded voice note / photo when replying
+    private val _pendingMediaContextSummary = MutableStateFlow<String?>(null)
 
     private val _scheduledMessages = MutableStateFlow<List<ScheduledMessageItem>>(emptyList())
     val scheduledMessages: StateFlow<List<ScheduledMessageItem>> = _scheduledMessages.asStateFlow()
@@ -133,8 +166,43 @@ class ChatViewModel(
         prefs?.contextMessageCount ?: prompt?.defaultContextMessages ?: 50
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 50)
 
+    val guardScheduledEnabled: StateFlow<Boolean> = chatReplyPrefs
+        .map { it?.guardScheduledReplies ?: true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val pacingSuggestion: StateFlow<PacingSuggestion> = messages
+        .map { descList ->
+            val recentChrono = descList.take(80).asReversed()
+            PacingCalculator.suggestLeveragePacing(recentChrono)
+        }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            PacingCalculator.suggestLeveragePacing(emptyList())
+        )
+
+    val newMessagesSinceDossier: StateFlow<Int> = combine(
+        messages,
+        dossier
+    ) { msgs, dos ->
+        val lastId = dos?.lastAnalyzedMsgId ?: return@combine msgs.size
+        msgs.count { it.id > lastId }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     init {
         refreshScheduledMessages()
+        // Restore any Guard-rescued draft if one was saved while this chat was closed
+        viewModelScope.launch {
+            val prefs = replyPromptDao.getChatReplyPrefs(chatId)
+            val rescued = prefs?.rescuedDraftText
+            if (!rescued.isNullOrBlank()) {
+                if (_draftText.value.isBlank()) {
+                    _draftText.value = rescued
+                }
+                replyPromptDao.upsertChatReplyPrefs(prefs.copy(rescuedDraftText = null))
+                _uiNotice.tryEmit("Отложка была остановлена новым сообщением — черновик возвращён в поле ввода")
+            }
+        }
         viewModelScope.launch {
             tdLib.sendFailures.collect { (failedChatId, errorMsg) ->
                 if (failedChatId == chatId) {
@@ -149,6 +217,24 @@ class ChatViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            tdLib.guardCancelledDrafts.collect { (cancelledChatId, rescuedText) ->
+                if (cancelledChatId == chatId) {
+                    if (_draftText.value.isBlank()) {
+                        _draftText.value = rescuedText
+                    }
+                    replyPromptDao.getChatReplyPrefs(chatId)?.let {
+                        replyPromptDao.upsertChatReplyPrefs(it.copy(rescuedDraftText = null))
+                    }
+                    _uiNotice.tryEmit("⏹ Собеседник написал раньше таймера — отложка отменена, черновик сохранён")
+                    refreshScheduledMessages()
+                }
+            }
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
     }
 
     fun updateDraftText(text: String) {
@@ -157,32 +243,86 @@ class ChatViewModel(
 
     fun setReplyToMessage(message: MessageEntity?) {
         _replyToMessage.value = message
+        if (message == null) {
+            _pendingMediaContextSummary.value = null
+        }
+    }
+
+    fun prepareReplyWithMediaIntel(message: MessageEntity, intelReport: String) {
+        _replyToMessage.value = message
+        _pendingMediaContextSummary.value = intelReport.take(4_000)
+        _uiNotice.tryEmit("Разбор медиа подключён к следующему AI-ответу ✨")
     }
 
     fun applyAiDraft(text: String) {
         _draftText.value = text.trim()
+        _triadOptions.value = emptyList()
+    }
+
+    fun clearTriadOptions() {
+        _triadOptions.value = emptyList()
+    }
+
+    fun startSync(limit: Int, downloadMedia: Boolean, incrementalOnly: Boolean) {
+        val title = chat.value?.title ?: "Чат #$chatId"
+        ChatSyncForegroundService.start(
+            app,
+            SyncRequest(
+                chatId = chatId,
+                chatTitle = title,
+                messageLimit = limit.coerceAtLeast(0),
+                downloadMedia = downloadMedia,
+                incrementalOnly = incrementalOnly
+            )
+        )
+    }
+
+    fun stopSync() {
+        ChatSyncForegroundService.stop(app)
+        syncManager.stopSync()
     }
 
     fun selectPromptForChat(prompt: ReplyPromptEntity) {
         viewModelScope.launch {
+            val current = replyPromptDao.getChatReplyPrefs(chatId)
             replyPromptDao.upsertChatReplyPrefs(
                 ChatReplyPrefsEntity(
                     chatId = chatId,
                     activePromptId = prompt.id,
-                    contextMessageCount = prompt.defaultContextMessages
+                    contextMessageCount = prompt.defaultContextMessages,
+                    guardScheduledReplies = current?.guardScheduledReplies ?: true,
+                    rescuedDraftText = current?.rescuedDraftText
                 )
             )
         }
     }
 
     fun updateReplyContextCount(count: Int) {
-        val safeCount = count.coerceIn(5, 2000)
+        val safeCount = count.coerceIn(5, 5000)
         viewModelScope.launch {
+            val current = replyPromptDao.getChatReplyPrefs(chatId)
             replyPromptDao.upsertChatReplyPrefs(
                 ChatReplyPrefsEntity(
                     chatId = chatId,
-                    activePromptId = activeReplyPrompt.value?.id,
-                    contextMessageCount = safeCount
+                    activePromptId = current?.activePromptId ?: activeReplyPrompt.value?.id,
+                    contextMessageCount = safeCount,
+                    guardScheduledReplies = current?.guardScheduledReplies ?: true,
+                    rescuedDraftText = current?.rescuedDraftText
+                )
+            )
+        }
+    }
+
+    fun setGuardScheduledReplies(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = replyPromptDao.getChatReplyPrefs(chatId)
+            replyPromptDao.upsertChatReplyPrefs(
+                ChatReplyPrefsEntity(
+                    chatId = chatId,
+                    activePromptId = current?.activePromptId ?: activeReplyPrompt.value?.id,
+                    contextMessageCount = current?.contextMessageCount ?: replyContextCount.value,
+                    guardScheduledReplies = enabled,
+                    rescuedDraftText = current?.rescuedDraftText
                 )
             )
         }
@@ -203,7 +343,7 @@ class ChatViewModel(
                     id = existingId ?: 0L,
                     name = name.trim(),
                     instructions = instructions.trim(),
-                    defaultContextMessages = defaultContextMessages.coerceIn(5, 2000),
+                    defaultContextMessages = defaultContextMessages.coerceIn(5, 5000),
                     matchMyStyle = matchMyStyle
                 )
             )
@@ -221,11 +361,14 @@ class ChatViewModel(
                     _uiNotice.tryEmit("Промпт сохранён, но ошибка текста: ${e.message}")
                 }
             }
+            val current = replyPromptDao.getChatReplyPrefs(chatId)
             replyPromptDao.upsertChatReplyPrefs(
                 ChatReplyPrefsEntity(
                     chatId = chatId,
                     activePromptId = targetId,
-                    contextMessageCount = defaultContextMessages.coerceIn(5, 2000)
+                    contextMessageCount = defaultContextMessages.coerceIn(5, 5000),
+                    guardScheduledReplies = current?.guardScheduledReplies ?: true,
+                    rescuedDraftText = current?.rescuedDraftText
                 )
             )
             SettingsBackupManager.mirrorPromptsToAutoBackupVault(app, app.securePrefs, replyPromptDao)
@@ -286,30 +429,37 @@ class ChatViewModel(
         }
     }
 
+    private fun resolveActiveAiCredentials(preferMultimodalGemini: Boolean = false): Triple<AiProvider, String, String>? {
+        val s = settings.value
+        if (preferMultimodalGemini && s.geminiApiKey.isNotBlank()) {
+            return Triple(AiProvider.GEMINI, s.geminiApiKey, s.geminiModel)
+        }
+        return when {
+            s.preferredProvider == AiProvider.GEMINI && s.geminiApiKey.isNotBlank() ->
+                Triple(AiProvider.GEMINI, s.geminiApiKey, s.geminiModel)
+
+            s.preferredProvider == AiProvider.OPENAI && s.openAiApiKey.isNotBlank() ->
+                Triple(AiProvider.OPENAI, s.openAiApiKey, s.openAiModel)
+
+            s.geminiApiKey.isNotBlank() ->
+                Triple(AiProvider.GEMINI, s.geminiApiKey, s.geminiModel)
+
+            s.openAiApiKey.isNotBlank() || s.openAiBaseUrl != AppSettings.DEFAULT_OPENAI_BASE_URL ->
+                Triple(AiProvider.OPENAI, s.openAiApiKey, s.openAiModel)
+
+            else -> null
+        }
+    }
+
     fun generateFastAiReply() {
         if (_isDraftingFastReply.value) return
         viewModelScope.launch {
-            val currentSettings = settings.value
-            val (provider, apiKey, model) = when {
-                currentSettings.preferredProvider == AiProvider.GEMINI && currentSettings.geminiApiKey.isNotBlank() ->
-                    Triple(AiProvider.GEMINI, currentSettings.geminiApiKey, currentSettings.geminiModel)
-
-                currentSettings.preferredProvider == AiProvider.OPENAI && currentSettings.openAiApiKey.isNotBlank() ->
-                    Triple(AiProvider.OPENAI, currentSettings.openAiApiKey, currentSettings.openAiModel)
-
-                currentSettings.geminiApiKey.isNotBlank() ->
-                    Triple(AiProvider.GEMINI, currentSettings.geminiApiKey, currentSettings.geminiModel)
-
-                currentSettings.openAiApiKey.isNotBlank() || currentSettings.openAiBaseUrl != com.tgaiclient.data.prefs.AppSettings.DEFAULT_OPENAI_BASE_URL ->
-                    Triple(AiProvider.OPENAI, currentSettings.openAiApiKey, currentSettings.openAiModel)
-
-                else -> {
-                    _uiNotice.tryEmit("Добавьте API-ключ Gemini или OpenAI в Настройках для быстрого AI-ответа")
-                    return@launch
-                }
+            val (provider, apiKey, model) = resolveActiveAiCredentials() ?: run {
+                _uiNotice.tryEmit("Добавьте API-ключ Gemini или OpenAI в Настройках")
+                return@launch
             }
 
-            val contextLimit = replyContextCount.value.coerceIn(5, 2000)
+            val contextLimit = replyContextCount.value.coerceIn(5, 5000)
             val latestDesc = messageDao.getLatestMessages(chatId, contextLimit)
             if (latestDesc.isEmpty()) {
                 _uiNotice.tryEmit("Сначала проиндексируйте хотя бы несколько сообщений этого чата")
@@ -322,14 +472,23 @@ class ChatViewModel(
                 ?: "Напиши естественный, уместный ответ от моего лица на последние сообщения."
             val matchStyle = activePrompt?.matchMyStyle ?: true
             val promptFiles = activePrompt?.id?.let { replyPromptDao.getAttachmentsForPrompt(it) }.orEmpty()
+            val activeDossier = dossier.value?.takeIf { it.autoIncludeInContext }?.markdownContent
+
+            val combinedDirection = buildList {
+                _pendingMediaContextSummary.value?.let {
+                    add("Стелс-разбор медиасообщения собеседника:\n$it")
+                }
+                _draftText.value.takeIf { it.isNotBlank() }?.let { add(it) }
+            }.joinToString("\n\n").takeIf { it.isNotBlank() }
 
             val fullPrompt = TranscriptFormatter.buildFastReplyPrompt(
                 customInstructions = instructions,
                 matchMyStyle = matchStyle,
                 messagesChronological = chronological,
                 replyToMessage = _replyToMessage.value,
-                roughDraftNote = _draftText.value.takeIf { it.isNotBlank() },
-                promptAttachments = promptFiles
+                roughDraftNote = combinedDirection,
+                promptAttachments = promptFiles,
+                dossierMarkdown = activeDossier
             )
 
             _isDraftingFastReply.value = true
@@ -339,7 +498,7 @@ class ChatViewModel(
                         provider = provider,
                         apiKey = apiKey,
                         model = model,
-                        openAiBaseUrl = currentSettings.openAiBaseUrl,
+                        openAiBaseUrl = settings.value.openAiBaseUrl,
                         userPrompt = fullPrompt,
                         chatTitle = chat.value?.title ?: "Чат #$chatId",
                         messagesChronological = chronological,
@@ -350,16 +509,355 @@ class ChatViewModel(
                 )
                 val cleaned = result.responseText
                     .trim()
-                    .removePrefix("\"")
-                    .removeSuffix("\"")
-                    .removePrefix("«")
-                    .removeSuffix("»")
+                    .removeSurrounding("\"")
+                    .removeSurrounding("«", "»")
                     .trim()
                 _draftText.value = cleaned
+                _pendingMediaContextSummary.value = null
             } catch (e: Exception) {
                 _uiNotice.tryEmit(e.message ?: "Ошибка генерации AI-ответа")
             } finally {
                 _isDraftingFastReply.value = false
+            }
+        }
+    }
+
+    fun generateTacticalTriad() {
+        if (_isGeneratingTriad.value) return
+        viewModelScope.launch {
+            val (provider, apiKey, model) = resolveActiveAiCredentials() ?: run {
+                _uiNotice.tryEmit("Добавьте API-ключ Gemini или OpenAI в Настройках")
+                return@launch
+            }
+            val contextLimit = replyContextCount.value.coerceIn(5, 5000)
+            val latestDesc = messageDao.getLatestMessages(chatId, contextLimit)
+            if (latestDesc.isEmpty()) {
+                _uiNotice.tryEmit("Сначала проиндексируйте чат")
+                return@launch
+            }
+            val chronological = latestDesc.asReversed()
+            val activePrompt = activeReplyPrompt.value
+            val instructions = activePrompt?.instructions
+                ?: "Удерживай сильную позицию, уважай границы и отвечай естественно."
+            val matchStyle = activePrompt?.matchMyStyle ?: true
+            val promptFiles = activePrompt?.id?.let { replyPromptDao.getAttachmentsForPrompt(it) }.orEmpty()
+            val activeDossier = dossier.value?.takeIf { it.autoIncludeInContext }?.markdownContent
+
+            val triadPrompt = TacticalAiEngines.buildTacticalTriadPrompt(
+                customInstructions = instructions,
+                matchMyStyle = matchStyle,
+                messagesChronological = chronological,
+                replyToMessage = _replyToMessage.value,
+                roughDirection = _draftText.value.takeIf { it.isNotBlank() },
+                promptAttachments = promptFiles,
+                dossierMarkdown = activeDossier
+            )
+
+            _isGeneratingTriad.value = true
+            try {
+                val res = aiClient.analyze(
+                    AiAnalysisRequest(
+                        provider = provider,
+                        apiKey = apiKey,
+                        model = model,
+                        openAiBaseUrl = settings.value.openAiBaseUrl,
+                        userPrompt = triadPrompt,
+                        chatTitle = chat.value?.title ?: "Чат #$chatId",
+                        messagesChronological = chronological,
+                        systemInstruction = TacticalAiEngines.buildTacticalTriadSystemInstruction(),
+                        useExplicitRoleLabels = true
+                    )
+                )
+                _triadOptions.value = TacticalAiEngines.parseTacticalTriadResponse(res.responseText)
+            } catch (e: Exception) {
+                _uiNotice.tryEmit(e.message ?: "Ошибка генерации 3 векторов")
+            } finally {
+                _isGeneratingTriad.value = false
+            }
+        }
+    }
+
+    fun runWarGame() {
+        val currentDraft = _draftText.value.trim()
+        if (currentDraft.isEmpty()) {
+            _uiNotice.tryEmit("Сначала введите или сгенерируйте черновик для спарринга")
+            return
+        }
+        viewModelScope.launch {
+            val (provider, apiKey, model) = resolveActiveAiCredentials() ?: run {
+                _uiNotice.tryEmit("Добавьте API-ключ Gemini или OpenAI в Настройках")
+                return@launch
+            }
+            val chronological = messageDao.getLatestMessages(chatId, replyContextCount.value.coerceIn(20, 500)).asReversed()
+            if (chronological.isEmpty()) {
+                _uiNotice.tryEmit("Сначала проиндексируйте чат, чтобы AI знал стиль собеседника")
+                return@launch
+            }
+            val activePrompt = activeReplyPrompt.value
+            val promptFiles = activePrompt?.id?.let { replyPromptDao.getAttachmentsForPrompt(it) }.orEmpty()
+            val activeDossier = dossier.value?.markdownContent
+
+            _warGameState.value = WarGameUiState(isRunning = true, testedDraft = currentDraft)
+            try {
+                val prompt = TacticalAiEngines.buildWarGamePrompt(
+                    draftToTest = currentDraft,
+                    customPromptInstructions = activePrompt?.instructions,
+                    promptAttachments = promptFiles,
+                    dossierMarkdown = activeDossier
+                )
+                val res = aiClient.analyze(
+                    AiAnalysisRequest(
+                        provider = provider,
+                        apiKey = apiKey,
+                        model = model,
+                        openAiBaseUrl = settings.value.openAiBaseUrl,
+                        userPrompt = prompt,
+                        chatTitle = chat.value?.title ?: "Чат #$chatId",
+                        messagesChronological = chronological,
+                        systemInstruction = TacticalAiEngines.buildWarGameSystemInstruction(),
+                        useExplicitRoleLabels = true
+                    )
+                )
+                val parsed = TacticalAiEngines.parseWarGameResponse(res.responseText, currentDraft)
+                _warGameState.value = WarGameUiState(
+                    isRunning = false,
+                    testedDraft = currentDraft,
+                    result = parsed
+                )
+            } catch (e: Exception) {
+                _warGameState.value = WarGameUiState(
+                    isRunning = false,
+                    testedDraft = currentDraft,
+                    error = e.message ?: "Ошибка симуляции спарринга"
+                )
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Contact Dossier & Contradiction Radar
+    // -------------------------------------------------------------------------
+
+    fun generateDossierFromScratch(maxMessages: Int) {
+        viewModelScope.launch {
+            val (provider, apiKey, model) = resolveActiveAiCredentials() ?: run {
+                _dossierUiState.value = _dossierUiState.value.copy(error = "Добавьте API-ключ AI в Настройках")
+                return@launch
+            }
+            val chronological = if (maxMessages <= 0) {
+                messageDao.getAllMessagesAsc(chatId)
+            } else {
+                messageDao.getLatestMessages(chatId, maxMessages).asReversed()
+            }
+            if (chronological.isEmpty()) {
+                _dossierUiState.value = _dossierUiState.value.copy(error = "Чат пуст — сначала выполните индексацию")
+                return@launch
+            }
+            val title = chat.value?.title ?: "Собеседник"
+            _dossierUiState.value = _dossierUiState.value.copy(isGenerating = true, error = null)
+            try {
+                val res = aiClient.analyze(
+                    AiAnalysisRequest(
+                        provider = provider,
+                        apiKey = apiKey,
+                        model = model,
+                        openAiBaseUrl = settings.value.openAiBaseUrl,
+                        userPrompt = TacticalAiEngines.buildInitialDossierPrompt(title),
+                        chatTitle = title,
+                        messagesChronological = chronological,
+                        useExplicitRoleLabels = true
+                    )
+                )
+                val maxId = chronological.maxOfOrNull { it.id }
+                val prevAuto = dossier.value?.autoIncludeInContext ?: true
+                dossierDao.upsertDossier(
+                    ContactDossierEntity(
+                        chatId = chatId,
+                        markdownContent = res.responseText,
+                        lastAnalyzedMsgId = maxId,
+                        autoIncludeInContext = prevAuto,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                _dossierUiState.value = _dossierUiState.value.copy(isGenerating = false)
+            } catch (e: Exception) {
+                _dossierUiState.value = _dossierUiState.value.copy(
+                    isGenerating = false,
+                    error = e.message ?: "Ошибка генерации досье"
+                )
+            }
+        }
+    }
+
+    fun updateDossierIncrementally() {
+        val current = dossier.value ?: return
+        val lastId = current.lastAnalyzedMsgId ?: 0L
+        viewModelScope.launch {
+            val (provider, apiKey, model) = resolveActiveAiCredentials() ?: run {
+                _dossierUiState.value = _dossierUiState.value.copy(error = "Добавьте API-ключ AI в Настройках")
+                return@launch
+            }
+            val newer = messageDao.getMessagesNewerThan(chatId, lastId)
+            if (newer.isEmpty()) {
+                _uiNotice.tryEmit("Нет новых сообщений для обновления досье")
+                return@launch
+            }
+            val title = chat.value?.title ?: "Собеседник"
+            _dossierUiState.value = _dossierUiState.value.copy(isGenerating = true, error = null)
+            try {
+                val res = aiClient.analyze(
+                    AiAnalysisRequest(
+                        provider = provider,
+                        apiKey = apiKey,
+                        model = model,
+                        openAiBaseUrl = settings.value.openAiBaseUrl,
+                        userPrompt = TacticalAiEngines.buildIncrementalDossierPrompt(title, current.markdownContent),
+                        chatTitle = title,
+                        messagesChronological = newer,
+                        useExplicitRoleLabels = true
+                    )
+                )
+                val maxId = newer.maxOfOrNull { it.id } ?: current.lastAnalyzedMsgId
+                dossierDao.upsertDossier(
+                    current.copy(
+                        markdownContent = res.responseText,
+                        lastAnalyzedMsgId = maxId,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                _dossierUiState.value = _dossierUiState.value.copy(isGenerating = false)
+            } catch (e: Exception) {
+                _dossierUiState.value = _dossierUiState.value.copy(
+                    isGenerating = false,
+                    error = e.message ?: "Ошибка обновления досье"
+                )
+            }
+        }
+    }
+
+    fun runContradictionRadar() {
+        viewModelScope.launch {
+            val (provider, apiKey, model) = resolveActiveAiCredentials() ?: run {
+                _dossierUiState.value = _dossierUiState.value.copy(error = "Добавьте API-ключ AI в Настройках")
+                return@launch
+            }
+            val chronological = messageDao.getLatestMessages(chatId, 200).asReversed()
+            if (chronological.isEmpty()) {
+                _dossierUiState.value = _dossierUiState.value.copy(error = "Сначала проиндексируйте чат")
+                return@launch
+            }
+            val title = chat.value?.title ?: "Собеседник"
+            _dossierUiState.value = _dossierUiState.value.copy(isRunningRadar = true, error = null)
+            try {
+                val res = aiClient.analyze(
+                    AiAnalysisRequest(
+                        provider = provider,
+                        apiKey = apiKey,
+                        model = model,
+                        openAiBaseUrl = settings.value.openAiBaseUrl,
+                        userPrompt = TacticalAiEngines.buildContradictionRadarPrompt(title, dossier.value?.markdownContent),
+                        chatTitle = title,
+                        messagesChronological = chronological,
+                        useExplicitRoleLabels = true
+                    )
+                )
+                _dossierUiState.value = _dossierUiState.value.copy(
+                    isRunningRadar = false,
+                    radarReport = res.responseText
+                )
+            } catch (e: Exception) {
+                _dossierUiState.value = _dossierUiState.value.copy(
+                    isRunningRadar = false,
+                    error = e.message ?: "Ошибка радара противоречий"
+                )
+            }
+        }
+    }
+
+    fun saveDossierManual(markdown: String) {
+        viewModelScope.launch {
+            val existing = dossier.value
+            dossierDao.upsertDossier(
+                ContactDossierEntity(
+                    chatId = chatId,
+                    markdownContent = markdown.trim(),
+                    lastAnalyzedMsgId = existing?.lastAnalyzedMsgId ?: messageDao.getMaxMessageId(chatId),
+                    autoIncludeInContext = existing?.autoIncludeInContext ?: true,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            _uiNotice.tryEmit("Досье сохранено")
+        }
+    }
+
+    fun toggleDossierAutoInclude(enabled: Boolean) {
+        val current = dossier.value ?: return
+        viewModelScope.launch {
+            dossierDao.upsertDossier(current.copy(autoIncludeInContext = enabled))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // On-Demand Single Media Download & Stealth Voice/Photo Intelligence
+    // -------------------------------------------------------------------------
+
+    fun downloadSingleMedia(messageId: Long) {
+        if (messageId in _downloadingMediaIds.value) return
+        viewModelScope.launch {
+            _downloadingMediaIds.value = _downloadingMediaIds.value + messageId
+            try {
+                tdLib.downloadSingleMessageMedia(chatId, messageId)
+                _uiNotice.tryEmit("Медиафайл скачан локально")
+            } catch (e: Exception) {
+                _uiNotice.tryEmit(e.message ?: "Не удалось скачать медиафайл")
+            } finally {
+                _downloadingMediaIds.value = _downloadingMediaIds.value - messageId
+            }
+        }
+    }
+
+    fun analyzeSingleMessageMedia(message: MessageEntity) {
+        viewModelScope.launch {
+            val isAudioOrVideo = message.mediaType in setOf("voice", "audio", "video_note", "video")
+            val (provider, apiKey, model) = resolveActiveAiCredentials(
+                preferMultimodalGemini = isAudioOrVideo
+            ) ?: run {
+                _mediaIntelState.value = MediaIntelUiState(
+                    isLoading = false,
+                    targetMessage = message,
+                    error = "Добавьте API-ключ Google Gemini в Настройках для стелс-разбора голосовых и фото."
+                )
+                return@launch
+            }
+
+            _mediaIntelState.value = MediaIntelUiState(isLoading = true, targetMessage = message)
+            _downloadingMediaIds.value = _downloadingMediaIds.value + message.id
+            try {
+                val localPath = tdLib.downloadSingleMessageMedia(chatId, message.id)
+                val recentContext = messageDao.getLatestMessages(chatId, 25).asReversed()
+                val report = aiClient.analyzeSingleMediaFile(
+                    provider = provider,
+                    apiKey = apiKey,
+                    model = model,
+                    openAiBaseUrl = settings.value.openAiBaseUrl,
+                    chatTitle = chat.value?.title ?: "Чат #$chatId",
+                    targetMessage = message,
+                    mediaFile = File(localPath),
+                    recentContext = recentContext
+                )
+                _mediaIntelState.value = MediaIntelUiState(
+                    isLoading = false,
+                    targetMessage = message,
+                    reportMarkdown = report
+                )
+            } catch (e: Exception) {
+                _mediaIntelState.value = MediaIntelUiState(
+                    isLoading = false,
+                    targetMessage = message,
+                    error = e.message ?: "Ошибка разбора медиафайла"
+                )
+            } finally {
+                _downloadingMediaIds.value = _downloadingMediaIds.value - message.id
             }
         }
     }
@@ -379,6 +877,8 @@ class ChatViewModel(
                 )
                 _draftText.value = ""
                 _replyToMessage.value = null
+                _pendingMediaContextSummary.value = null
+                _triadOptions.value = emptyList()
                 if (scheduledEpochSec != null && scheduleDelayMinutes != null) {
                     val timeLabel = TranscriptFormatter.formatTimeOnly(scheduledEpochSec)
                     _uiNotice.tryEmit("Запланировано на $timeLabel (через ${formatDelayLabel(scheduleDelayMinutes)})")
@@ -418,29 +918,9 @@ class ChatViewModel(
         }
     }
 
-    fun updateSearchQuery(query: String) {
-        _searchQuery.value = query
-    }
-
-    fun startSync(limit: Int, downloadMedia: Boolean, incrementalOnly: Boolean) {
-        val title = chat.value?.title ?: "Чат #$chatId"
-        ChatSyncForegroundService.start(
-            app,
-            SyncRequest(
-                chatId = chatId,
-                chatTitle = title,
-                messageLimit = limit.coerceAtLeast(0),
-                downloadMedia = downloadMedia,
-                incrementalOnly = incrementalOnly
-            )
-        )
-    }
-
-    fun stopSync() {
-        ChatSyncForegroundService.stop(app)
-        syncManager.stopSync()
-    }
-
+    /**
+     * Runs AI Analysis on up to ALL indexed messages (0 = no cap, loads entire chat history from Room).
+     */
     fun runAiAnalysis(
         provider: AiProvider,
         apiKey: String,
@@ -449,14 +929,17 @@ class ChatViewModel(
         messageLimit: Int,
         prompt: String,
         attachGeminiMedia: Boolean,
-        selectedAttachmentIds: Set<Long> = emptySet()
+        selectedAttachmentIds: Set<Long> = emptySet(),
+        includeDossier: Boolean = false
     ) {
         viewModelScope.launch {
             _aiState.value = AiPanelState(isLoading = true)
             try {
-                val safeLimit = messageLimit.coerceIn(1, 5000)
-                val latestDesc = messageDao.getLatestMessages(chatId, safeLimit)
-                val chronological = latestDesc.asReversed()
+                val chronological = if (messageLimit <= 0) {
+                    messageDao.getAllMessagesAsc(chatId)
+                } else {
+                    messageDao.getLatestMessages(chatId, messageLimit).asReversed()
+                }
                 val chatTitle = chat.value?.title ?: "Чат #$chatId"
 
                 val selectedDocs = if (selectedAttachmentIds.isNotEmpty()) {
@@ -465,11 +948,17 @@ class ChatViewModel(
                     emptyList()
                 }
                 val docsBlock = TranscriptFormatter.formatAttachmentsContext(selectedDocs)
-                val effectivePrompt = if (docsBlock.isNotEmpty()) {
-                    "$prompt\n\n$docsBlock"
+                val dossierBlock = if (includeDossier) {
+                    dossier.value?.markdownContent?.takeIf { it.isNotBlank() }?.let {
+                        "=== ДОСЬЕ НА СОБЕСЕДНИКА ===\n$it\n=== КОНЕЦ ДОСЬЕ ==="
+                    }.orEmpty()
                 } else {
-                    prompt
+                    ""
                 }
+
+                val effectivePrompt = listOf(prompt, dossierBlock, docsBlock)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
 
                 val result = aiClient.analyze(
                     AiAnalysisRequest(
@@ -487,7 +976,8 @@ class ChatViewModel(
                     isLoading = false,
                     responseText = result.responseText,
                     attachedMediaCount = result.attachedMediaCount,
-                    attachedDocsCount = selectedDocs.size
+                    attachedDocsCount = selectedDocs.size,
+                    includedDossier = dossierBlock.isNotEmpty()
                 )
             } catch (e: Exception) {
                 _aiState.value = AiPanelState(
@@ -501,7 +991,7 @@ class ChatViewModel(
     fun countAttachableGeminiMedia(): Int {
         val dir = File(app.filesDir, "media/$chatId")
         if (!dir.exists()) return 0
-        val allowed = setOf("jpg", "jpeg", "png", "webp", "ogg", "oga", "opus")
+        val allowed = setOf("jpg", "jpeg", "png", "webp", "ogg", "oga", "opus", "mp3")
         return dir.listFiles()?.count { it.isFile && it.extension.lowercase() in allowed } ?: 0
     }
 

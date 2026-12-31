@@ -6,6 +6,8 @@ import com.tgaiclient.ai.TranscriptFormatter
 import com.tgaiclient.data.db.ChatDao
 import com.tgaiclient.data.db.ChatEntity
 import com.tgaiclient.data.db.ChatReplyPrefsEntity
+import com.tgaiclient.data.db.ContactDossierDao
+import com.tgaiclient.data.db.ContactDossierEntity
 import com.tgaiclient.data.db.MessageDao
 import com.tgaiclient.data.db.MessageEntity
 import com.tgaiclient.data.db.PromptAttachmentEntity
@@ -55,7 +57,17 @@ data class BackupReplyPrompt(
 data class BackupChatReplyPref(
     val chatId: Long,
     val activePromptName: String?,
-    val contextMessageCount: Int = 50
+    val contextMessageCount: Int = 50,
+    val guardScheduledReplies: Boolean = true
+)
+
+@Serializable
+data class BackupContactDossier(
+    val chatId: Long,
+    val markdownContent: String,
+    val lastAnalyzedMsgId: Long? = null,
+    val autoIncludeInContext: Boolean = true,
+    val updatedAt: Long = 0L
 )
 
 @Serializable
@@ -89,13 +101,14 @@ data class PromptsVaultPayload(
 
 @Serializable
 data class FullBackupFile(
-    val version: Int = 3,
+    val version: Int = 4,
     val exportedAtIso: String = "",
     val settings: PortableSettingsSnapshot = PortableSettingsSnapshot(),
     val replyPrompts: List<BackupReplyPrompt> = emptyList(),
     val chatReplyPrefs: List<BackupChatReplyPref> = emptyList(),
     val chats: List<BackupChatRecord> = emptyList(),
-    val messages: List<BackupMessageRecord> = emptyList()
+    val messages: List<BackupMessageRecord> = emptyList(),
+    val dossiers: List<BackupContactDossier> = emptyList()
 )
 
 data class BackupRestoreSummary(
@@ -105,7 +118,8 @@ data class BackupRestoreSummary(
     val importedAttachmentsCount: Int,
     val importedChatsCount: Int = 0,
     val importedMessagesCount: Int = 0,
-    val importedMediaFilesCount: Int = 0
+    val importedMediaFilesCount: Int = 0,
+    val importedDossiersCount: Int = 0
 )
 
 /**
@@ -232,7 +246,8 @@ object SettingsBackupManager {
         chatReplyPrefs: List<BackupChatReplyPref>,
         chats: List<ChatEntity>,
         messages: List<MessageEntity>,
-        includeChatMedia: Boolean
+        includeChatMedia: Boolean,
+        dossiers: List<ContactDossierEntity> = emptyList()
     ) {
         val usedEntryNames = HashSet<String>()
         fun uniqueEntry(desired: String): String {
@@ -350,7 +365,8 @@ object SettingsBackupManager {
             var totalChatMediaFiles = 0
 
             val chatsById = chats.associateBy { it.id }
-            val allChatIds = (chats.map { it.id } + messagesByChat.keys).distinct()
+            val dossiersByChat = dossiers.associateBy { it.chatId }
+            val allChatIds = (chats.map { it.id } + messagesByChat.keys + dossiersByChat.keys).distinct()
 
             for (chatId in allChatIds) {
                 val chat = chatsById[chatId]
@@ -359,6 +375,12 @@ object SettingsBackupManager {
                     compareBy<MessageEntity> { it.dateEpochSec }.thenBy { it.id }
                 )
                 val chatFolder = "chats/${sanitizeSegment(chatTitle, "chat")}_$chatId"
+
+                dossiersByChat[chatId]?.let { dossier ->
+                    if (dossier.markdownContent.isNotBlank()) {
+                        putTextEntry("$chatFolder/dossier.md", dossier.markdownContent)
+                    }
+                }
 
                 if (chatMsgs.isNotEmpty()) {
                     val txtTranscript = buildString {
@@ -426,15 +448,26 @@ object SettingsBackupManager {
             }
             putTextEntry("README.txt", readme)
 
+            val manifestDossiers = dossiers.map { d ->
+                BackupContactDossier(
+                    chatId = d.chatId,
+                    markdownContent = d.markdownContent,
+                    lastAnalyzedMsgId = d.lastAnalyzedMsgId,
+                    autoIncludeInContext = d.autoIncludeInContext,
+                    updatedAt = d.updatedAt
+                )
+            }
+
             // 5. Machine-restorable manifest
             val manifest = FullBackupFile(
-                version = 3,
+                version = 4,
                 exportedAtIso = timestampIso,
                 settings = settings,
                 replyPrompts = manifestPrompts,
                 chatReplyPrefs = chatReplyPrefs,
                 chats = manifestChats,
-                messages = manifestMessages
+                messages = manifestMessages,
+                dossiers = manifestDossiers
             )
             putTextEntry(MANIFEST_ENTRY_NAME, serializeBackup(manifest))
             zip.finish()
@@ -535,6 +568,7 @@ object SettingsBackupManager {
         replyPromptDao: ReplyPromptDao,
         chatDao: ChatDao,
         messageDao: MessageDao,
+        dossierDao: ContactDossierDao? = null,
         includeChatMedia: Boolean = true
     ) = withContext(Dispatchers.IO) {
         val promptsWithFiles = buildBackupPromptsWithFiles(replyPromptDao)
@@ -543,11 +577,13 @@ object SettingsBackupManager {
             BackupChatReplyPref(
                 chatId = pref.chatId,
                 activePromptName = pref.activePromptId?.let { promptNameById[it] },
-                contextMessageCount = pref.contextMessageCount
+                contextMessageCount = pref.contextMessageCount,
+                guardScheduledReplies = pref.guardScheduledReplies
             )
         }
         val allChats = chatDao.getAllChats()
         val allMessages = messageDao.getAllMessages()
+        val allDossiers = dossierDao?.getAllDossiers().orEmpty()
 
         val stream = try {
             context.contentResolver.openOutputStream(uri, "wt")
@@ -563,7 +599,8 @@ object SettingsBackupManager {
                 chatReplyPrefs = chatPrefs,
                 chats = allChats,
                 messages = allMessages,
-                includeChatMedia = includeChatMedia
+                includeChatMedia = includeChatMedia,
+                dossiers = allDossiers
             )
             out.flush()
         }
@@ -578,7 +615,8 @@ object SettingsBackupManager {
         securePrefs: SecurePrefs,
         replyPromptDao: ReplyPromptDao,
         chatDao: ChatDao? = null,
-        messageDao: MessageDao? = null
+        messageDao: MessageDao? = null,
+        dossierDao: ContactDossierDao? = null
     ): BackupRestoreSummary = withContext(Dispatchers.IO) {
         val rawStream = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Не удалось прочитать файл бэкапа")
@@ -633,7 +671,8 @@ object SettingsBackupManager {
                     ChatReplyPrefsEntity(
                         chatId = pref.chatId,
                         activePromptId = pref.activePromptName?.trim()?.lowercase()?.let { promptIdByName[it] },
-                        contextMessageCount = pref.contextMessageCount.coerceIn(5, 2000)
+                        contextMessageCount = pref.contextMessageCount.coerceIn(5, 2000),
+                        guardScheduledReplies = pref.guardScheduledReplies
                     )
                 }
                 replyPromptDao.insertChatReplyPrefs(entities)
@@ -697,6 +736,21 @@ object SettingsBackupManager {
                 restoredMessages = msgEntities.size
             }
 
+            var restoredDossiers = 0
+            if (dossierDao != null && backup.dossiers.isNotEmpty()) {
+                val entities = backup.dossiers.map { bd ->
+                    ContactDossierEntity(
+                        chatId = bd.chatId,
+                        markdownContent = bd.markdownContent,
+                        lastAnalyzedMsgId = bd.lastAnalyzedMsgId,
+                        autoIncludeInContext = bd.autoIncludeInContext,
+                        updatedAt = if (bd.updatedAt > 0L) bd.updatedAt else System.currentTimeMillis()
+                    )
+                }
+                dossierDao.upsertDossiers(entities)
+                restoredDossiers = entities.size
+            }
+
             mirrorPromptsToAutoBackupVault(context, securePrefs, replyPromptDao)
 
             BackupRestoreSummary(
@@ -706,7 +760,8 @@ object SettingsBackupManager {
                 importedAttachmentsCount = addedAttachments,
                 importedChatsCount = restoredChats,
                 importedMessagesCount = restoredMessages,
-                importedMediaFilesCount = restoredMediaFiles
+                importedMediaFilesCount = restoredMediaFiles,
+                importedDossiersCount = restoredDossiers
             )
         } finally {
             extractedFilesDir?.deleteRecursively()

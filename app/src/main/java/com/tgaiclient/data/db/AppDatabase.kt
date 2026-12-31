@@ -14,15 +14,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MessageFtsEntity::class,
         ReplyPromptEntity::class,
         ChatReplyPrefsEntity::class,
-        PromptAttachmentEntity::class
+        PromptAttachmentEntity::class,
+        ContactDossierEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun messageDao(): MessageDao
     abstract fun replyPromptDao(): ReplyPromptDao
+    abstract fun contactDossierDao(): ContactDossierDao
 
     companion object {
         @Volatile
@@ -76,6 +78,28 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `chat_reply_prefs` ADD COLUMN `guardScheduledReplies` INTEGER NOT NULL DEFAULT 1"
+                )
+                db.execSQL(
+                    "ALTER TABLE `chat_reply_prefs` ADD COLUMN `rescuedDraftText` TEXT"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `contact_dossiers` (
+                        `chatId` INTEGER PRIMARY KEY NOT NULL,
+                        `markdownContent` TEXT NOT NULL,
+                        `lastAnalyzedMsgId` INTEGER,
+                        `autoIncludeInContext` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         val DEFAULT_STARTER_PROMPTS = listOf(
             ReplyPromptEntity(
                 name = "Границы и позиция",
@@ -110,7 +134,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "tg_ai_client.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

@@ -241,6 +241,7 @@ class ChatViewModel(
                 return@launch
             }
 
+            val chronological = latestDesc.asReversed()
             val activePrompt = activeReplyPrompt.value
             val instructions = activePrompt?.instructions
                 ?: "Напиши естественный, уместный ответ от моего лица на последние сообщения."
@@ -249,6 +250,7 @@ class ChatViewModel(
             val fullPrompt = TranscriptFormatter.buildFastReplyPrompt(
                 customInstructions = instructions,
                 matchMyStyle = matchStyle,
+                messagesChronological = chronological,
                 replyToMessage = _replyToMessage.value,
                 roughDraftNote = _draftText.value.takeIf { it.isNotBlank() }
             )
@@ -263,8 +265,10 @@ class ChatViewModel(
                         openAiBaseUrl = currentSettings.openAiBaseUrl,
                         userPrompt = fullPrompt,
                         chatTitle = chat.value?.title ?: "Чат #$chatId",
-                        messagesChronological = latestDesc.asReversed(),
-                        attachGeminiMedia = false
+                        messagesChronological = chronological,
+                        attachGeminiMedia = false,
+                        systemInstruction = TranscriptFormatter.buildFastReplySystemInstruction(),
+                        useExplicitRoleLabels = true
                     )
                 )
                 val cleaned = result.responseText

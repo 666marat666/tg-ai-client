@@ -1,5 +1,8 @@
 package com.tgaiclient.ui.auth
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -23,11 +26,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,10 +40,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.tgaiclient.BuildConfig
 import com.tgaiclient.tdlib.AuthUiState
 import com.tgaiclient.ui.theme.AccentBlue
 import com.tgaiclient.ui.theme.DangerRed
@@ -48,6 +55,7 @@ import com.tgaiclient.ui.theme.TextSecondary
 
 @Composable
 fun AuthScreen(viewModel: AuthViewModel) {
+    val context = LocalContext.current
     val authState by viewModel.authState.collectAsState()
     val authError by viewModel.authError.collectAsState()
     val settings by viewModel.settings.collectAsState()
@@ -57,6 +65,23 @@ fun AuthScreen(viewModel: AuthViewModel) {
         mutableStateOf(if (settings.apiId > 0) settings.apiId.toString() else "")
     }
     var apiHashInput by rememberSaveable { mutableStateOf(settings.apiHash) }
+
+    LaunchedEffect(settings.apiId, settings.apiHash) {
+        if (settings.apiId > 0 && apiIdInput.isBlank()) apiIdInput = settings.apiId.toString()
+        if (settings.apiHash.isNotBlank() && apiHashInput.isBlank()) apiHashInput = settings.apiHash
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreBackupFromUri(
+                uri = uri,
+                onSuccess = { msg -> Toast.makeText(context, msg, Toast.LENGTH_LONG).show() },
+                onError = { err -> Toast.makeText(context, err, Toast.LENGTH_LONG).show() }
+            )
+        }
+    }
     var showApiHash by rememberSaveable { mutableStateOf(false) }
 
     var phoneInput by rememberSaveable { mutableStateOf("") }
@@ -83,7 +108,7 @@ fun AuthScreen(viewModel: AuthViewModel) {
             )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "TG AI Client",
+                text = "TG AI Client v${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.titleLarge
             )
             Spacer(modifier = Modifier.height(4.dp))
@@ -162,6 +187,14 @@ fun AuthScreen(viewModel: AuthViewModel) {
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("Продолжить")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Восстановить ключи из бэкапа")
                             }
                         }
 

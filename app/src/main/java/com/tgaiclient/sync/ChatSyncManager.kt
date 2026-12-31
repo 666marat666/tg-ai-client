@@ -158,9 +158,10 @@ class ChatSyncManager(
                         break
                     }
 
+                    val outgoing = tdLibManager.isMessageOutgoing(msg)
                     val (senderId, senderName) = tdLibManager.resolveSenderName(
                         sender = msg.senderId,
-                        isOutgoing = msg.isOutgoing
+                        isOutgoing = outgoing
                     )
                     val extracted = MessageMapper.extractContent(msg.content)
 
@@ -196,7 +197,7 @@ class ChatSyncManager(
                         id = msg.id,
                         senderId = senderId,
                         senderName = senderName,
-                        isOutgoing = msg.isOutgoing,
+                        isOutgoing = outgoing,
                         dateEpochSec = msg.date.toLong(),
                         text = extracted.text,
                         replyToMsgId = MessageMapper.extractReplyToMessageId(msg),

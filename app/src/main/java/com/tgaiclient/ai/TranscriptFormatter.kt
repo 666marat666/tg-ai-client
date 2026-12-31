@@ -49,8 +49,30 @@ object TranscriptFormatter {
         return "[$ts] $sender: $body"
     }
 
+    fun formatRoleExplicitLine(message: MessageEntity): String {
+        val ts = formatTimestamp(message.dateEpochSec)
+        val roleTag = if (message.isOutgoing) {
+            "Я (ВЛАДЕЛЕЦ АККАУНТА — ПИСАТЬ ОТ ЭТОГО ЛИЦА)"
+        } else {
+            "СОБЕСЕДНИК (${message.senderName.ifBlank { "Собеседник" }})"
+        }
+        val cleanText = message.text.trim()
+        val mediaTag = message.mediaType?.let { "[media: $it]" }.orEmpty()
+        val body = when {
+            cleanText.isNotEmpty() && mediaTag.isNotEmpty() -> "$cleanText $mediaTag"
+            cleanText.isNotEmpty() -> cleanText
+            mediaTag.isNotEmpty() -> mediaTag
+            else -> "[пустое сообщение]"
+        }
+        return "[$ts] [$roleTag]: $body"
+    }
+
     fun formatTranscript(messagesChronological: List<MessageEntity>): String {
         return messagesChronological.joinToString("\n") { formatLine(it) }
+    }
+
+    fun formatRoleExplicitTranscript(messagesChronological: List<MessageEntity>): String {
+        return messagesChronological.joinToString("\n") { formatRoleExplicitLine(it) }
     }
 
     fun formatTimeOnly(epochSec: Long): String {
@@ -59,14 +81,32 @@ object TranscriptFormatter {
             .format(Instant.ofEpochSecond(epochSec))
     }
 
+    fun buildFastReplySystemInstruction(): String {
+        return buildString {
+            appendLine("Ты — личный ghostwriter владельца Telegram-аккаунта (помеченного в истории как «Я (ВЛАДЕЛЕЦ АККАУНТА)»).")
+            appendLine("Твоя ЕДИНСТВЕННАЯ роль — сгенерировать следующее исходящее сообщение, которое ВЛАДЕЛЕЦ АККАУНТА («Я») отправит своему СОБЕСЕДНИКУ.")
+            appendLine("СТРОГИЙ ЗАПРЕТ: НИКОГДА не пиши от лица собеседника! Никогда не отвечай владельцу аккаунта на его же собственные сообщения и не задавай ему вопросы о том, что он сам только что рассказал.")
+            append("Возвращай ТОЛЬКО чистый текст одного сообщения для отправки, без кавычек, без префиксов и без пояснений.")
+        }
+    }
+
     fun buildFastReplyPrompt(
         customInstructions: String,
         matchMyStyle: Boolean,
+        messagesChronological: List<MessageEntity>,
         replyToMessage: MessageEntity?,
         roughDraftNote: String?
     ): String {
+        val trailingOwnCount = messagesChronological
+            .asReversed()
+            .takeWhile { it.isOutgoing }
+            .size
+        val lastPeerMessages = messagesChronological
+            .filter { !it.isOutgoing }
+            .takeLast(3)
+
         return buildString {
-            appendLine("Твоя задача — написать ОДИН готовый ответ от моего лица («Я») для отправки в этот Telegram-чат.")
+            appendLine("Напиши ОДНО исходящее сообщение от лица «Я (ВЛАДЕЛЕЦ АККАУНТА)» для отправки СОБЕСЕДНИКУ.")
             appendLine()
             appendLine("Моя цель и правила для этого собеседника:")
             appendLine(customInstructions.trim())
@@ -74,25 +114,37 @@ object TranscriptFormatter {
             if (matchMyStyle) {
                 appendLine()
                 appendLine(
-                    "Стиль: внимательно изучи мои предыдущие сообщения (помеченные как «Я:») в переписке ниже и точно повтори мой стиль письма — длину фраз, язык, степень формальности, пунктуацию, регистр и привычку (или её отсутствие) использовать эмодзи. Ответ должен звучать максимально естественно, как будто написал именно я."
+                    "Стиль: скопируй манеру письма именно из сообщений «Я (ВЛАДЕЛЕЦ АККАУНТА)» — длину фраз, язык, степень формальности, пунктуацию, регистр и эмодзи. НЕ копируй стиль собеседника."
                 )
             }
 
             if (replyToMessage != null) {
                 appendLine()
-                appendLine("Ответ адресуется конкретно на это сообщение:")
-                appendLine(formatLine(replyToMessage))
+                appendLine("Я явно отвечаю (reply) на конкретное сообщение:")
+                appendLine(formatRoleExplicitLine(replyToMessage))
+            }
+
+            if (trailingOwnCount > 0) {
+                appendLine()
+                appendLine(
+                    "ВАЖНО (НЕ ПЕРЕПУТАЙ РОЛИ!): Последние $trailingOwnCount сообщ. в переписке уже отправлены МНОЙ («Я»), и собеседник на них ещё НЕ ответил. " +
+                        "НЕ пиши ответ собеседника мне! Напиши МОЁ следующее сообщение (дополнение, развитие моей мысли или мягкий пинг собеседнику) от лица «Я»."
+                )
+            } else if (lastPeerMessages.isNotEmpty()) {
+                appendLine()
+                appendLine("Последние реплики СОБЕСЕДНИКА, на которые я («Я») сейчас отвечаю:")
+                lastPeerMessages.forEach { appendLine(formatRoleExplicitLine(it)) }
             }
 
             val note = roughDraftNote?.trim().orEmpty()
             if (note.isNotEmpty()) {
                 appendLine()
-                appendLine("Мой черновой тезис / направление ответа (перефразируй и доведи до идеала с учётом цели и стиля):")
+                appendLine("Мой черновой тезис / направление моего ответа (перефразируй от моего лица с учётом цели и стиля):")
                 appendLine(note)
             }
 
             appendLine()
-            append("Формат вывода: верни ТОЛЬКО готовый текст сообщения для отправки. Без кавычек, без пояснений, без префиксов вроде «Ответ:» и без вариантов.")
+            append("Выведи ТОЛЬКО готовый текст моего исходящего сообщения. Без кавычек, без комментариев и без роли собеседника.")
         }
     }
 }

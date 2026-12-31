@@ -1,6 +1,8 @@
 package com.tgaiclient.ui.settings
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.tgaiclient.BuildConfig
 import com.tgaiclient.data.prefs.AiProvider
 import com.tgaiclient.ui.theme.BgDark
 import com.tgaiclient.ui.theme.DangerRed
@@ -67,6 +71,39 @@ fun SettingsScreen(
 
     var showGeminiKey by rememberSaveable { mutableStateOf(false) }
     var showOpenAiKey by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(settings) {
+        geminiKey = settings.geminiApiKey
+        geminiModel = settings.geminiModel
+        openAiKey = settings.openAiApiKey
+        openAiBaseUrl = settings.openAiBaseUrl
+        openAiModel = settings.openAiModel
+        preferredProviderName = settings.preferredProvider.name
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(
+                uri = uri,
+                onSuccess = { msg -> Toast.makeText(context, msg, Toast.LENGTH_LONG).show() },
+                onError = { err -> Toast.makeText(context, err, Toast.LENGTH_LONG).show() }
+            )
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBackupFromUri(
+                uri = uri,
+                onSuccess = { msg -> Toast.makeText(context, msg, Toast.LENGTH_LONG).show() },
+                onError = { err -> Toast.makeText(context, err, Toast.LENGTH_LONG).show() }
+            )
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -203,6 +240,41 @@ fun SettingsScreen(
                 }
             }
 
+            // Backup & Restore Keys Card
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Резервная копия ключей и промптов", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Ключи автоматически участвуют в Android Auto Backup, но при полном удалении приложения без Google Backup удобно сохранить файл на телефон и восстановить его за 1 тап.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { exportBackupLauncher.launch("tg-ai-client-backup.json") },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Сохранить бэкап")
+                        }
+                        OutlinedButton(
+                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Восстановить")
+                        }
+                    }
+                }
+            }
+
             // Local Storage & Cache Card
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
@@ -259,6 +331,11 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text("Сессия Telegram (TDLib)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Версия приложения: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
                     Text(
                         text = "Текущий api_id: ${if (settings.apiId > 0) settings.apiId else "не задан"}",
                         style = MaterialTheme.typography.bodyMedium,

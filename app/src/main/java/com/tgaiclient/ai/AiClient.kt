@@ -33,7 +33,9 @@ data class AiAnalysisRequest(
     val chatTitle: String,
     val messagesChronological: List<MessageEntity>,
     val attachGeminiMedia: Boolean = false,
-    val maxGeminiMediaFiles: Int = 8
+    val maxGeminiMediaFiles: Int = 8,
+    val systemInstruction: String? = null,
+    val useExplicitRoleLabels: Boolean = false
 )
 
 data class AiAnalysisResult(
@@ -68,22 +70,27 @@ class AiClient {
             throw IllegalArgumentException("Укажите название модели AI.")
         }
 
-        val transcript = TranscriptFormatter.formatTranscript(request.messagesChronological)
+        val transcript = if (request.useExplicitRoleLabels) {
+            TranscriptFormatter.formatRoleExplicitTranscript(request.messagesChronological)
+        } else {
+            TranscriptFormatter.formatTranscript(request.messagesChronological)
+        }
         val combinedInstruction = buildString {
-            appendLine("Чат: ${request.chatTitle}")
+            appendLine("Чат (собеседник): ${request.chatTitle}")
             appendLine("Количество сообщений в контексте: ${request.messagesChronological.size}")
             appendLine()
-            appendLine("Задача пользователя:")
-            appendLine(prompt)
-            appendLine()
-            appendLine("История переписки (хронологический порядок):")
+            appendLine("История переписки (хронологический порядок, от старых к новым):")
             appendLine(transcript)
+            appendLine()
+            appendLine("Инструкция:")
+            appendLine(prompt)
         }
 
         when (request.provider) {
             AiProvider.GEMINI -> callGemini(
                 apiKey = request.apiKey.trim(),
                 model = model,
+                systemInstruction = request.systemInstruction,
                 instructionText = combinedInstruction,
                 messages = request.messagesChronological,
                 attachMedia = request.attachGeminiMedia,
@@ -94,6 +101,7 @@ class AiClient {
                 apiKey = request.apiKey.trim(),
                 baseUrl = request.openAiBaseUrl.trim().trimEnd('/'),
                 model = model,
+                systemInstruction = request.systemInstruction,
                 instructionText = combinedInstruction
             )
         }
@@ -102,6 +110,7 @@ class AiClient {
     private fun callGemini(
         apiKey: String,
         model: String,
+        systemInstruction: String?,
         instructionText: String,
         messages: List<MessageEntity>,
         attachMedia: Boolean,
@@ -118,6 +127,15 @@ class AiClient {
         }
 
         val payload = buildJsonObject {
+            if (!systemInstruction.isNullOrBlank()) {
+                put("systemInstruction", buildJsonObject {
+                    put("parts", buildJsonArray {
+                        add(buildJsonObject {
+                            put("text", systemInstruction)
+                        })
+                    })
+                })
+            }
             put("contents", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "user")
@@ -193,6 +211,7 @@ class AiClient {
         apiKey: String,
         baseUrl: String,
         model: String,
+        systemInstruction: String?,
         instructionText: String
     ): AiAnalysisResult {
         val cleanBase = baseUrl.ifBlank { "https://api.openai.com/v1" }.trimEnd('/')
@@ -202,16 +221,16 @@ class AiClient {
             "$cleanBase/chat/completions"
         }
 
+        val resolvedSystem = systemInstruction?.takeIf { it.isNotBlank() }
+            ?: "Ты — аналитический ассистент, помогающий пользователю разбирать личную историю переписки из Telegram. Отвечай чётко, структурно и по делу."
+
         val payload = buildJsonObject {
             put("model", model)
             put("temperature", 0.4)
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "system")
-                    put(
-                        "content",
-                        "Ты — аналитический ассистент, помогающий пользователю разбирать личную историю переписки из Telegram. Отвечай чётко, структурно и по делу."
-                    )
+                    put("content", resolvedSystem)
                 })
                 add(buildJsonObject {
                     put("role", "user")

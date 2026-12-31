@@ -1,9 +1,11 @@
 package com.tgaiclient.ui.auth
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tgaiclient.TgAiApplication
+import com.tgaiclient.export.SettingsBackupManager
 import com.tgaiclient.tdlib.AuthUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,5 +80,33 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearError() {
         tdLib.clearAuthError()
+    }
+
+    fun restoreBackupFromUri(
+        uri: Uri,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                val summary = SettingsBackupManager.importFromUri(
+                    context = app,
+                    uri = uri,
+                    securePrefs = prefs,
+                    replyPromptDao = app.database.replyPromptDao()
+                )
+                if (summary.settings.hasTelegramCredentials) {
+                    tdLib.ensureStarted()
+                }
+                val promptInfo = if (summary.importedPromptsCount > 0) {
+                    ", промптов: +${summary.importedPromptsCount}"
+                } else {
+                    ""
+                }
+                onSuccess("Ключи восстановлены$promptInfo")
+            } catch (e: Exception) {
+                onError("Не удалось прочитать бэкап: ${e.message}")
+            }
+        }
     }
 }

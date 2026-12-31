@@ -542,9 +542,10 @@ class TdLibManager(
     }
 
     private suspend fun toMessageEntity(msg: TdApi.Message): MessageEntity {
+        val outgoing = isMessageOutgoing(msg)
         val (senderId, senderName) = resolveSenderName(
             sender = msg.senderId,
-            isOutgoing = msg.isOutgoing
+            isOutgoing = outgoing
         )
         val extracted = MessageMapper.extractContent(msg.content)
         return MessageEntity(
@@ -552,7 +553,7 @@ class TdLibManager(
             id = msg.id,
             senderId = senderId,
             senderName = senderName,
-            isOutgoing = msg.isOutgoing,
+            isOutgoing = outgoing,
             dateEpochSec = msg.date.toLong(),
             text = extracted.text,
             replyToMsgId = MessageMapper.extractReplyToMessageId(msg),
@@ -561,8 +562,16 @@ class TdLibManager(
         )
     }
 
+    fun isMessageOutgoing(msg: TdApi.Message): Boolean {
+        if (msg.isOutgoing) return true
+        val myId = ownUserId.value ?: return false
+        return (msg.senderId as? TdApi.MessageSenderUser)?.userId == myId
+    }
+
     suspend fun resolveSenderName(sender: TdApi.MessageSender?, isOutgoing: Boolean): Pair<Long?, String> {
-        if (isOutgoing) {
+        val effectiveOutgoing = isOutgoing ||
+            ((sender as? TdApi.MessageSenderUser)?.userId?.let { it == ownUserId.value } == true)
+        if (effectiveOutgoing) {
             val uid = (sender as? TdApi.MessageSenderUser)?.userId ?: ownUserId.value
             return uid to "Я"
         }

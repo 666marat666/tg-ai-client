@@ -70,13 +70,33 @@ class CoreLogicTest {
         val prompt = TranscriptFormatter.buildFastReplyPrompt(
             customInstructions = "Удерживай границы и рычаг в переговорах",
             matchMyStyle = true,
+            messagesChronological = listOf(target),
             replyToMessage = target,
             roughDraftNote = "нет, только по тарифу и на следующей неделе"
         )
 
         assertTrue(prompt.contains("Удерживай границы и рычаг в переговорах"))
-        assertTrue(prompt.contains("помеченные как «Я:»"))
-        assertTrue(prompt.contains("Мария: Можешь сделать это сегодня вечером бесплатно?"))
+        assertTrue(prompt.contains("Я (ВЛАДЕЛЕЦ АККАУНТА)"))
+        assertTrue(prompt.contains("СОБЕСЕДНИК (Мария)"))
         assertTrue(prompt.contains("нет, только по тарифу и на следующей неделе"))
+    }
+
+    @Test
+    fun fastReplyPromptBuilder_handlesTrailingOutgoingMessagesWithoutFlippingPersona() {
+        val peerMsg = MessageEntity(1L, 1L, 2L, "Друг", false, 1_700_000_000L, "Как дела?", null, null, null)
+        val myMsg1 = MessageEntity(1L, 2L, 1L, "Я", true, 1_700_000_010L, "Норм, я тут игру делаю", null, null, null)
+        val myMsg2 = MessageEntity(1L, 3L, 1L, "Я", true, 1_700_000_020L, "Уже прототип почти готов", null, null, null)
+        val myMsg3 = MessageEntity(1L, 4L, 1L, "Я", true, 1_700_000_030L, "Скоро покажу", null, null, null)
+
+        val prompt = TranscriptFormatter.buildFastReplyPrompt(
+            customInstructions = "Пиши естественно",
+            matchMyStyle = true,
+            messagesChronological = listOf(peerMsg, myMsg1, myMsg2, myMsg3),
+            replyToMessage = null,
+            roughDraftNote = null
+        )
+
+        assertTrue(prompt.contains("Последние 3 сообщ. в переписке уже отправлены МНОЙ"))
+        assertTrue(prompt.contains("НЕ пиши ответ собеседника мне!"))
     }
 }

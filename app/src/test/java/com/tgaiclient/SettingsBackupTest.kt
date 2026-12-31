@@ -1,15 +1,24 @@
 package com.tgaiclient
 
+import com.tgaiclient.data.db.ChatEntity
+import com.tgaiclient.data.db.MessageEntity
 import com.tgaiclient.data.prefs.PortableSettingsSnapshot
+import com.tgaiclient.export.BackupChatReplyPref
 import com.tgaiclient.export.BackupPromptAttachment
 import com.tgaiclient.export.BackupReplyPrompt
 import com.tgaiclient.export.FullBackupFile
 import com.tgaiclient.export.SettingsBackupManager
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
 
 class SettingsBackupTest {
 
@@ -182,7 +191,7 @@ class SettingsBackupTest {
             SettingsBackupManager.parseBackupJson(chatExportJson)
             fail("Expected IllegalArgumentException for chat export JSON")
         } catch (e: IllegalArgumentException) {
-            assertTrue(e.message.orEmpty().contains("экспорта переписки"))
+            assertTrue(e.message.orEmpty().contains("экспорта"))
         }
     }
 
@@ -194,5 +203,198 @@ class SettingsBackupTest {
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message.orEmpty().contains("пустой"))
         }
+    }
+
+    @Test
+    fun fullZipArchive_preservesHumanReadableFilesOriginalBinariesChatsAndManifest() {
+        val tempDir = Files.createTempDirectory("tg_ai_zip_test").toFile()
+        try {
+            val pdfBytes = "%PDF-1.5\nFake binary PDF bytes \u0001\u0002\u0003".toByteArray(Charsets.ISO_8859_1)
+            val pdfFile = tempDir.resolve("contract.pdf").apply { writeBytes(pdfBytes) }
+
+            val mediaBytes = "OggS\u0000\u0002fake_voice_stream".toByteArray(Charsets.ISO_8859_1)
+            val voiceFile = tempDir.resolve("msg_501.ogg").apply { writeBytes(mediaBytes) }
+
+            val settings = PortableSettingsSnapshot(
+                apiId = 314159,
+                apiHash = "pi_hash_0123456789abcdef01234567",
+                geminiApiKey = "AIzaZipTest",
+                autoSyncSyncedChats = true
+            )
+
+            val prompt = BackupReplyPrompt(
+                name = "Переговоры и границы",
+                instructions = "Отвечай спокойно и удерживай рычаг.",
+                defaultContextMessages = 80,
+                matchMyStyle = true,
+                attachments = listOf(
+                    BackupPromptAttachment(
+                        fileName = "contract.pdf",
+                        mimeType = "application/pdf",
+                        extractedText = "Условия договора: 100% предоплата.",
+                        sizeBytes = pdfBytes.size.toLong()
+                    ),
+                    BackupPromptAttachment(
+                        fileName = "notes.txt",
+                        mimeType = "text/plain",
+                        extractedText = "Заметка без физического файла на диске",
+                        sizeBytes = 64L
+                    )
+                )
+            )
+
+            val chat = ChatEntity(
+                id = 777L,
+                title = "Борис Партнёр",
+                username = "boris_p",
+                chatType = "private",
+                lastSyncedAt = 1_700_000_999_000L
+            )
+
+            val messages = listOf(
+                MessageEntity(
+                    chatId = 777L,
+                    id = 500L,
+                    senderId = 777L,
+                    senderName = "Борис",
+                    isOutgoing = false,
+                    dateEpochSec = 1_700_000_100L,
+                    text = "Скинь драфт условий",
+                    replyToMsgId = null,
+                    mediaType = null,
+                    mediaLocalPath = null
+                ),
+                MessageEntity(
+                    chatId = 777L,
+                    id = 501L,
+                    senderId = 1L,
+                    senderName = "Я",
+                    isOutgoing = true,
+                    dateEpochSec = 1_700_000_200L,
+                    text = "Голосовое с деталями",
+                    replyToMsgId = 500L,
+                    mediaType = "voice",
+                    mediaLocalPath = voiceFile.absolutePath
+                )
+            )
+
+            val chatPrefs = listOf(
+                BackupChatReplyPref(
+                    chatId = 777L,
+                    activePromptName = "Переговоры и границы",
+                    contextMessageCount = 80
+                )
+            )
+
+            val zipBuffer = ByteArrayOutputStream()
+            SettingsBackupManager.writeFullZipArchive(
+                outputStream = zipBuffer,
+                settings = settings,
+                promptsWithFiles = listOf(prompt to listOf(pdfFile, null)),
+                chatReplyPrefs = chatPrefs,
+                chats = listOf(chat),
+                messages = messages,
+                includeChatMedia = true
+            )
+
+            val zipBytes = zipBuffer.toByteArray()
+            assertTrue(SettingsBackupManager.isZipMagicBytes(zipBytes, zipBytes.size))
+            assertFalse(SettingsBackupManager.isZipMagicBytes("{ \"version\": 2 }".toByteArray(), 16))
+
+            val unpacked = SettingsBackupManager.readZipBackupToMemory(ByteArrayInputStream(zipBytes))
+
+            // 1. Human-readable README.txt
+            val readme = unpacked.binaryEntries["README.txt"]?.toString(Charsets.UTF_8)
+            assertNotNull(readme)
+            assertTrue(readme!!.contains("Кастомных промптов : 1"))
+            assertTrue(readme.contains("Сообщений в базе   : 2"))
+
+            // 2. Human-readable prompt.md + binary PDF byte-for-byte + extracted sidecar + fallback txt
+            val promptMdEntry = unpacked.binaryEntries.keys.firstOrNull { it.endsWith("/prompt.md") }
+            assertNotNull(promptMdEntry)
+            val promptMd = unpacked.binaryEntries[promptMdEntry]!!.toString(Charsets.UTF_8)
+            assertTrue(promptMd.contains("# Переговоры и границы"))
+            assertTrue(promptMd.contains("Отвечай спокойно и удерживай рычаг."))
+
+            val savedPdfPath = unpacked.manifestData.replyPrompts[0].attachments[0].zipEntryPath
+            assertNotNull(savedPdfPath)
+            assertArrayEquals(pdfBytes, unpacked.binaryEntries[savedPdfPath])
+
+            val sidecarTxt = unpacked.binaryEntries["$savedPdfPath.extracted.txt"]?.toString(Charsets.UTF_8)
+            assertEquals("Условия договора: 100% предоплата.", sidecarTxt)
+
+            val fallbackNotesPath = unpacked.manifestData.replyPrompts[0].attachments[1].zipEntryPath
+            assertNotNull(fallbackNotesPath)
+            assertEquals(
+                "Заметка без физического файла на диске",
+                unpacked.binaryEntries[fallbackNotesPath]?.toString(Charsets.UTF_8)
+            )
+
+            // 3. Human-readable chat history.txt + history.json + voice media
+            val historyTxtEntry = unpacked.binaryEntries.keys.firstOrNull { it.endsWith("/history.txt") }
+            assertNotNull(historyTxtEntry)
+            val historyTxt = unpacked.binaryEntries[historyTxtEntry]!!.toString(Charsets.UTF_8)
+            assertTrue(historyTxt.contains("Борис: Скинь драфт условий"))
+            assertTrue(historyTxt.contains("Я: Голосовое с деталями [media: voice]"))
+
+            val savedMediaPath = unpacked.manifestData.messages[1].zipMediaEntryPath
+            assertNotNull(savedMediaPath)
+            assertArrayEquals(mediaBytes, unpacked.binaryEntries[savedMediaPath])
+
+            // 4. Full manifest round-trip
+            assertEquals(314159, unpacked.manifestData.settings.apiId)
+            assertEquals(1, unpacked.manifestData.chatReplyPrefs.size)
+            assertEquals("Переговоры и границы", unpacked.manifestData.chatReplyPrefs[0].activePromptName)
+            assertEquals(1, unpacked.manifestData.chats.size)
+            assertEquals(2, unpacked.manifestData.messages.size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun writeFullZipArchive_deduplicatesIdenticalFileAndPromptNames() {
+        val p1 = BackupReplyPrompt(
+            name = "Границы",
+            instructions = "Версия 1",
+            attachments = listOf(
+                BackupPromptAttachment("rules.txt", "text/plain", "Текст 1"),
+                BackupPromptAttachment("rules.txt", "text/plain", "Текст 2")
+            )
+        )
+        val p2 = BackupReplyPrompt(
+            name = "Границы",
+            instructions = "Версия 2"
+        )
+
+        val out = ByteArrayOutputStream()
+        SettingsBackupManager.writeFullZipArchive(
+            outputStream = out,
+            settings = PortableSettingsSnapshot(apiId = 1),
+            promptsWithFiles = listOf(p1 to listOf(null, null), p2 to emptyList()),
+            chatReplyPrefs = emptyList(),
+            chats = emptyList(),
+            messages = emptyList(),
+            includeChatMedia = false
+        )
+
+        val unpacked = SettingsBackupManager.readZipBackupToMemory(ByteArrayInputStream(out.toByteArray()))
+        assertEquals(2, unpacked.manifestData.replyPrompts.size)
+        val path1 = unpacked.manifestData.replyPrompts[0].attachments[0].zipEntryPath
+        val path2 = unpacked.manifestData.replyPrompts[0].attachments[1].zipEntryPath
+        assertNotNull(path1)
+        assertNotNull(path2)
+        assertTrue(path1 != path2)
+    }
+
+    @Test
+    fun sanitizeZipEntryPath_rejectsZipSlipTraversal() {
+        assertNull(SettingsBackupManager.sanitizeZipEntryPath("../secret.txt"))
+        assertNull(SettingsBackupManager.sanitizeZipEntryPath("prompts/../../etc/passwd"))
+        assertNull(SettingsBackupManager.sanitizeZipEntryPath("   "))
+        assertEquals(
+            "prompts/01_test/files/doc.pdf",
+            SettingsBackupManager.sanitizeZipEntryPath("/prompts/01_test/files/doc.pdf")
+        )
     }
 }

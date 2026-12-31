@@ -190,11 +190,13 @@ fun AuthScreen(viewModel: AuthViewModel) {
                             }
                             OutlinedButton(
                                 onClick = {
-                                    restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                    restoreBackupLauncher.launch(
+                                        arrayOf("application/zip", "application/json", "*/*")
+                                    )
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Восстановить ключи из бэкапа")
+                                Text("Восстановить из бэкапа (.zip / .json)")
                             }
                         }
 

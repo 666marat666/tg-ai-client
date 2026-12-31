@@ -24,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -56,6 +57,8 @@ import com.tgaiclient.ui.theme.BgDark
 import com.tgaiclient.ui.theme.DangerRed
 import com.tgaiclient.ui.theme.SurfaceDark
 import com.tgaiclient.ui.theme.TextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,6 +70,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val settings by viewModel.settings.collectAsState()
     val stats by viewModel.cacheStats.collectAsState()
+    val isBackupBusy by viewModel.isBackupBusy.collectAsState()
+
+    var includeChatMediaInZip by rememberSaveable { mutableStateOf(true) }
 
     var geminiKey by rememberSaveable { mutableStateOf(settings.geminiApiKey) }
     var geminiModel by rememberSaveable { mutableStateOf(settings.geminiModel) }
@@ -88,11 +94,12 @@ fun SettingsScreen(
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
+        ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
             viewModel.exportBackupToUri(
                 uri = uri,
+                includeChatMedia = includeChatMediaInZip,
                 onSuccess = { msg -> Toast.makeText(context, msg, Toast.LENGTH_LONG).show() },
                 onError = { err -> Toast.makeText(context, err, Toast.LENGTH_LONG).show() }
             )
@@ -355,7 +362,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Backup & Restore Keys Card
+            // Full ZIP Backup & Restore Card
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
                 modifier = Modifier.fillMaxWidth()
@@ -364,24 +371,48 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Резервная копия ключей, промптов и файлов", style = MaterialTheme.typography.titleMedium)
+                    Text("Полный бэкап в ZIP (всё в одном архиве)", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Ключи, кастомные промпты и прикреплённые файлы автоматически включены в Android Auto Backup. Также вы можете сохранить резервный файл вручную и восстановить его за 1 тап после чистой переустановки.",
+                        text = "Сохраняет ключи, настройки, все промпты (prompt.md), оригиналы прикреплённых документов (.pdf/.docx/.txt) и историю чатов (history.txt + .json) в обычный ZIP-архив. Его можно открыть на любом ПК или телефоне даже без приложения, а также восстановить за 1 тап (поддерживаются .zip и старые .json).",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Checkbox(
+                            checked = includeChatMediaInZip,
+                            onCheckedChange = { includeChatMediaInZip = it },
+                            enabled = !isBackupBusy
+                        )
+                        Text(
+                            text = "Включать скачанные медиа из чатов (фото и голосовые)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = { exportBackupLauncher.launch("tg-ai-client-backup.json") },
+                            onClick = {
+                                val dateStamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                exportBackupLauncher.launch("tg-ai-client-backup-$dateStamp.zip")
+                            },
+                            enabled = !isBackupBusy,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Сохранить бэкап")
+                            Text(if (isBackupBusy) "Подождите..." else "Сохранить ZIP")
                         }
                         OutlinedButton(
-                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onClick = {
+                                importBackupLauncher.launch(
+                                    arrayOf("application/zip", "application/json", "*/*")
+                                )
+                            },
+                            enabled = !isBackupBusy,
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Восстановить")

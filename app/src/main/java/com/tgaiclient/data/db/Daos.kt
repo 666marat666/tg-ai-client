@@ -40,6 +40,9 @@ interface ChatDao {
     @Query("SELECT * FROM chats WHERE lastSyncedAt IS NOT NULL")
     suspend fun getSyncedChats(): List<ChatEntity>
 
+    @Query("SELECT * FROM chats ORDER BY id ASC")
+    suspend fun getAllChats(): List<ChatEntity>
+
     @Query("DELETE FROM chats")
     suspend fun deleteAllChats()
 }
@@ -77,6 +80,9 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY dateEpochSec ASC, id ASC")
     suspend fun getAllMessagesAsc(chatId: Long): List<MessageEntity>
+
+    @Query("SELECT * FROM messages ORDER BY chatId ASC, dateEpochSec ASC, id ASC")
+    suspend fun getAllMessages(): List<MessageEntity>
 
     @Query("SELECT MAX(id) FROM messages WHERE chatId = :chatId")
     suspend fun getMaxMessageId(chatId: Long): Long?
@@ -131,8 +137,14 @@ interface ReplyPromptDao {
     @Query("SELECT * FROM chat_reply_prefs WHERE chatId = :chatId LIMIT 1")
     fun observeChatReplyPrefs(chatId: Long): Flow<ChatReplyPrefsEntity?>
 
+    @Query("SELECT * FROM chat_reply_prefs")
+    suspend fun getAllChatReplyPrefs(): List<ChatReplyPrefsEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertChatReplyPrefs(prefs: ChatReplyPrefsEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChatReplyPrefs(prefs: List<ChatReplyPrefsEntity>)
 
     @Query("SELECT * FROM prompt_attachments ORDER BY id ASC")
     fun observeAllAttachments(): Flow<List<PromptAttachmentEntity>>

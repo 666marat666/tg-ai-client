@@ -102,27 +102,38 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private val _isBackupBusy = MutableStateFlow(false)
+    val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
+
     fun exportBackupToUri(
         uri: Uri,
+        includeChatMedia: Boolean,
         onSuccess: (String) -> Unit,
         onError: (String) -> Unit
     ) {
-        // Run in appScope so leaving Settings before write completes cannot produce a truncated JSON file
+        if (_isBackupBusy.value) return
+        _isBackupBusy.value = true
+        // Run in appScope so leaving Settings before write completes cannot produce a truncated archive
         app.appScope.launch {
             try {
-                SettingsBackupManager.exportToUri(
+                SettingsBackupManager.exportFullZipToUri(
                     context = app,
                     uri = uri,
                     securePrefs = prefs,
-                    replyPromptDao = app.database.replyPromptDao()
+                    replyPromptDao = app.database.replyPromptDao(),
+                    chatDao = app.database.chatDao(),
+                    messageDao = messageDao,
+                    includeChatMedia = includeChatMedia
                 )
                 withContext(Dispatchers.Main) {
-                    onSuccess("Бэкап ключей и промптов сохранён")
+                    onSuccess("Полный ZIP-бэкап сохранён")
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     onError("Ошибка сохранения бэкапа: ${e.message}")
                 }
+            } finally {
+                _isBackupBusy.value = false
             }
         }
     }
@@ -132,21 +143,31 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         onSuccess: (String) -> Unit,
         onError: (String) -> Unit
     ) {
+        if (_isBackupBusy.value) return
+        _isBackupBusy.value = true
         viewModelScope.launch {
             try {
                 val summary = SettingsBackupManager.importFromUri(
                     context = app,
                     uri = uri,
                     securePrefs = prefs,
-                    replyPromptDao = app.database.replyPromptDao()
+                    replyPromptDao = app.database.replyPromptDao(),
+                    chatDao = app.database.chatDao(),
+                    messageDao = messageDao
                 )
+                refreshStats()
                 val details = buildList {
                     if (summary.importedPromptsCount > 0) add("промптов: +${summary.importedPromptsCount}")
-                    if (summary.importedAttachmentsCount > 0) add("файлов: +${summary.importedAttachmentsCount}")
+                    if (summary.updatedPromptsCount > 0) add("обновлено: ${summary.updatedPromptsCount}")
+                    if (summary.importedAttachmentsCount > 0) add("документов: +${summary.importedAttachmentsCount}")
+                    if (summary.importedChatsCount > 0) add("чатов: ${summary.importedChatsCount}")
+                    if (summary.importedMessagesCount > 0) add("сообщ.: ${summary.importedMessagesCount}")
                 }.joinToString(", ")
                 onSuccess(if (details.isNotEmpty()) "Восстановлено ($details)" else "Ключи и настройки восстановлены")
             } catch (e: Exception) {
                 onError("Ошибка импорта бэкапа: ${e.message}")
+            } finally {
+                _isBackupBusy.value = false
             }
         }
     }
